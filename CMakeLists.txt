@@ -15,6 +15,7 @@ option(LINEAR_NATIVE_ARCH "Build with -march=native" ON)
 add_library(linear_core STATIC
   src/stb.cpp
   src/image_io.cpp
+  src/optimizer.cpp
 )
 target_include_directories(linear_core PUBLIC src third_party/stb)
 
@@ -51,6 +52,7 @@ include(GoogleTest)
 add_executable(linear_tests
   tests/test_image_io.cpp
   tests/test_raster.cpp
+  tests/test_optimizer.cpp
 )
 target_link_libraries(linear_tests PRIVATE linear_core GTest::gtest_main)
 target_compile_definitions(linear_tests PRIVATE
