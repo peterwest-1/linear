@@ -129,7 +129,7 @@ int main(int argc, char **argv)
 
     for (long i = 1; i <= opt.iters; ++i)
     {
-        if (opt_.stepReference())
+        if (opt.reference ? opt_.stepReference() : opt_.step())
             ++accepted;
 
         if (i % report == 0 || i == opt.iters)

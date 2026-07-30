@@ -53,6 +53,7 @@ add_executable(linear_tests
   tests/test_image_io.cpp
   tests/test_raster.cpp
   tests/test_optimizer.cpp
+  tests/test_equivalence.cpp
 )
 target_link_libraries(linear_tests PRIVATE linear_core GTest::gtest_main)
 target_compile_definitions(linear_tests PRIVATE

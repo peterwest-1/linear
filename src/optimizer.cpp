@@ -23,7 +23,8 @@ Optimizer::Optimizer(const Image &target, const OptimizerConfig &cfg)
       target_(target.px),
       ink_((size_t)target.w * (size_t)target.h, 0.0f),
       lines_((size_t)(cfg.lines < 1 ? 1 : cfg.lines)),
-      rng_((std::mt19937::result_type)cfg.seed)
+      rng_((std::mt19937::result_type)cfg.seed),
+      stamp_((size_t)target.w * (size_t)target.h, 0u)
 {
     for (Line &line : lines_)
     {
@@ -125,6 +126,79 @@ double Optimizer::computeFullError() const
     return sum;
 }
 
+void Optimizer::beginTrial()
+{
+    dirty_.clear();
+    ++tick_;
+
+    // Wraparound: tick_ back at 0 would make every stale mark from four billion trials
+    // ago read as current, and pixels would silently vanish from the dirty list. One
+    // clear every 2^32 trials costs nothing and removes a bug that is otherwise
+    // impossible to reproduce.
+    if (tick_ == 0)
+    {
+        std::fill(stamp_.begin(), stamp_.end(), 0u);
+        tick_ = 1;
+    }
+}
+
+void Optimizer::markLine(const Line &line)
+{
+    traverseLine(line, w_, h_, [&](size_t i, float) {
+        if (stamp_[i] != tick_)
+        {
+            stamp_[i] = tick_;
+            dirty_.push_back((int)i);
+        }
+    });
+}
+
+double Optimizer::dirtyError() const
+{
+    double sum = 0.0;
+    for (int i : dirty_)
+        sum += pixelError((size_t)i);
+    return sum;
+}
+
+bool Optimizer::step()
+{
+    const Mutation m = propose();
+    const Line previous = lines_[(size_t)m.index];
+
+    // The union of the pixels the old line covers and the pixels the candidate covers.
+    // Nothing outside it can change, so nothing outside it needs summing.
+    //
+    // The union must be DEDUPLICATED. Summing the old line's pixels and the new line's
+    // pixels as two separate sets counts everything in the overlap twice, which makes
+    // the delta wrong and lets the optimiser accept changes that make the image worse.
+    // It still yields a picture that looks superficially plausible, which is exactly
+    // what makes the bug dangerous -- hence the equivalence test.
+    beginTrial();
+    markLine(previous);
+    markLine(m.candidate);
+
+    const double before = dirtyError();
+
+    depositLine(ink_, w_, h_, previous, -inkPerStroke_);
+    depositLine(ink_, w_, h_, m.candidate, inkPerStroke_);
+
+    // Summed over the same pixel set as `before`, so every unchanged contribution
+    // cancels in the difference.
+    const double after = dirtyError();
+
+    if (after <= before)
+    {
+        lines_[(size_t)m.index] = m.candidate;
+        error_ += after - before;
+        return true;
+    }
+
+    depositLine(ink_, w_, h_, m.candidate, -inkPerStroke_);
+    depositLine(ink_, w_, h_, previous, inkPerStroke_);
+    return false;
+}
+
 bool Optimizer::stepReference()
 {
     const Mutation m = propose();
@@ -145,6 +219,12 @@ bool Optimizer::stepReference()
     lines_[(size_t)m.index] = previous;
     renderAll(); // ink must go back to matching lines_
     return false;
+}
+
+void Optimizer::resync()
+{
+    renderAll(); // rebuilds ink from lines_, wiping every add/subtract rounding residue
+    error_ = computeFullError();
 }
 
 double Optimizer::rmseOf(double sse, int w, int h)
