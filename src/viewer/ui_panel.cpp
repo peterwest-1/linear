@@ -95,7 +95,9 @@ bool UiPanel::init(VkContext &ctx)
     info.Subpass = 0;
     info.MinImageCount = 2;
     info.ImageCount = ctx.imageCount() < 2 ? 2 : ctx.imageCount();
-    info.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
+    // Has to agree with the swapchain pass it is recorded into, like every other
+    // pipeline here. The panel gets antialiased text out of it for free.
+    info.MSAASamples = ctx.sampleCount();
     info.CheckVkResultFn = checkVk;
 
     if (!ImGui_ImplVulkan_Init(&info))

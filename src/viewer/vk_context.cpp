@@ -15,6 +15,29 @@ namespace
         return false;
     }
 
+    uint32_t findMemoryType(VkPhysicalDevice pd, uint32_t typeBits, VkMemoryPropertyFlags want)
+    {
+        VkPhysicalDeviceMemoryProperties props{};
+        vkGetPhysicalDeviceMemoryProperties(pd, &props);
+        for (uint32_t i = 0; i < props.memoryTypeCount; ++i)
+            if ((typeBits & (1u << i)) && (props.memoryTypes[i].propertyFlags & want) == want)
+                return i;
+        return UINT32_MAX;
+    }
+
+    // The largest supported count not exceeding what was asked for. Requesting more
+    // than the device offers quietly gets less rather than failing to start -- an
+    // unantialiased window is worth having; no window is not.
+    VkSampleCountFlagBits clampSamples(VkSampleCountFlags supported, int requested)
+    {
+        const VkSampleCountFlagBits ladder[] = {VK_SAMPLE_COUNT_16_BIT, VK_SAMPLE_COUNT_8_BIT,
+                                                VK_SAMPLE_COUNT_4_BIT, VK_SAMPLE_COUNT_2_BIT};
+        for (VkSampleCountFlagBits bit : ladder)
+            if ((int)bit <= requested && (supported & bit))
+                return bit;
+        return VK_SAMPLE_COUNT_1_BIT;
+    }
+
     VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(
         VkDebugUtilsMessageSeverityFlagBitsEXT severity,
         VkDebugUtilsMessageTypeFlagsEXT,
@@ -135,8 +158,10 @@ bool VkContext::init(const VkContextOptions &opt)
            check(glfwCreateWindowSurface(instance_, window_, nullptr, &surface_), "create surface") &&
            pickPhysicalDevice(opt.gpuIndex) &&
            createDevice() &&
+           pickSampleCount(opt.msaa) &&
            createSwapchain() &&
            createRenderPass() &&
+           createColorTarget() &&
            createFramebuffers() &&
            createCommandBuffers() &&
            createSyncObjects();
@@ -451,29 +476,143 @@ bool VkContext::createSwapchain()
     return true;
 }
 
+bool VkContext::pickSampleCount(int requested)
+{
+    VkPhysicalDeviceProperties props{};
+    vkGetPhysicalDeviceProperties(physical_, &props);
+
+    // Colour only -- there is no depth attachment anywhere in this viewer, so
+    // framebufferDepthSampleCounts has no say.
+    samples_ = clampSamples(props.limits.framebufferColorSampleCounts, requested < 1 ? 1 : requested);
+
+    if (samples_ == VK_SAMPLE_COUNT_1_BIT)
+        std::fprintf(stderr, "note: no multisampling -- lines will be hard-edged\n");
+    else
+        std::printf("  %dx multisampling\n", (int)samples_);
+    return true;
+}
+
+bool VkContext::createColorTarget()
+{
+    if (samples_ == VK_SAMPLE_COUNT_1_BIT)
+        return true; // drawn straight into the swapchain image
+    if (extent_.width == 0 || extent_.height == 0)
+        return true; // minimised
+
+    VkImageCreateInfo image{};
+    image.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    image.imageType = VK_IMAGE_TYPE_2D;
+    image.format = format_;
+    image.extent = {extent_.width, extent_.height, 1};
+    image.mipLevels = 1;
+    image.arrayLayers = 1;
+    image.samples = samples_;
+    image.tiling = VK_IMAGE_TILING_OPTIMAL;
+    // TRANSIENT: the samples exist only between the pass beginning and the resolve at
+    // the end of it, never outside. A tiler can keep the whole thing in tile memory
+    // and never allocate it at all.
+    image.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;
+    image.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    image.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    if (!check(vkCreateImage(device_, &image, nullptr, &colorImage_), "vkCreateImage (msaa)"))
+        return false;
+
+    VkMemoryRequirements req{};
+    vkGetImageMemoryRequirements(device_, colorImage_, &req);
+
+    // Lazily allocated where it exists -- the point of a transient attachment -- and
+    // ordinary device memory where it does not.
+    uint32_t type = findMemoryType(physical_, req.memoryTypeBits,
+                                   VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT);
+    if (type == UINT32_MAX)
+        type = findMemoryType(physical_, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (type == UINT32_MAX)
+    {
+        std::fprintf(stderr, "vulkan: no memory type for the multisample target\n");
+        return false;
+    }
+
+    VkMemoryAllocateInfo alloc{};
+    alloc.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    alloc.allocationSize = req.size;
+    alloc.memoryTypeIndex = type;
+    if (!check(vkAllocateMemory(device_, &alloc, nullptr, &colorMemory_), "vkAllocateMemory (msaa)"))
+        return false;
+    vkBindImageMemory(device_, colorImage_, colorMemory_, 0);
+
+    VkImageViewCreateInfo view{};
+    view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    view.image = colorImage_;
+    view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    view.format = format_;
+    view.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    view.subresourceRange.levelCount = 1;
+    view.subresourceRange.layerCount = 1;
+    return check(vkCreateImageView(device_, &view, nullptr, &colorView_), "vkCreateImageView (msaa)");
+}
+
+void VkContext::destroyColorTarget()
+{
+    if (colorView_ != VK_NULL_HANDLE)
+        vkDestroyImageView(device_, colorView_, nullptr);
+    if (colorImage_ != VK_NULL_HANDLE)
+        vkDestroyImage(device_, colorImage_, nullptr);
+    if (colorMemory_ != VK_NULL_HANDLE)
+        vkFreeMemory(device_, colorMemory_, nullptr);
+    colorView_ = VK_NULL_HANDLE;
+    colorImage_ = VK_NULL_HANDLE;
+    colorMemory_ = VK_NULL_HANDLE;
+}
+
 bool VkContext::createRenderPass()
 {
     // One colour attachment and nothing else. No depth buffer is created at all:
     // blending here is order-independent by construction, so depth would only cost
     // memory and bandwidth to achieve nothing.
-    VkAttachmentDescription colour{};
+    const bool multisampled = samples_ != VK_SAMPLE_COUNT_1_BIT;
+
+    // Attachment 0 is what is drawn into; attachment 1, when multisampling, is the
+    // swapchain image the samples resolve down to at the end of the subpass.
+    VkAttachmentDescription attachments[2]{};
+
+    VkAttachmentDescription &colour = attachments[0];
     colour.format = format_;
-    colour.samples = VK_SAMPLE_COUNT_1_BIT;
+    colour.samples = samples_;
     colour.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-    colour.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    // Nothing reads the individual samples once they are resolved, so there is no
+    // reason to write them back out to memory.
+    colour.storeOp = multisampled ? VK_ATTACHMENT_STORE_OP_DONT_CARE
+                                  : VK_ATTACHMENT_STORE_OP_STORE;
     colour.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
     colour.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
     colour.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    colour.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    colour.finalLayout = multisampled ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+                                      : VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+
+    VkAttachmentDescription &resolve = attachments[1];
+    resolve.format = format_;
+    resolve.samples = VK_SAMPLE_COUNT_1_BIT;
+    // Every pixel of it is written by the resolve, so there is nothing to preserve.
+    resolve.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    resolve.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    resolve.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    resolve.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    resolve.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    resolve.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
 
     VkAttachmentReference ref{};
     ref.attachment = 0;
     ref.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 
+    VkAttachmentReference resolveRef{};
+    resolveRef.attachment = 1;
+    resolveRef.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+
     VkSubpassDescription subpass{};
     subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
     subpass.colorAttachmentCount = 1;
     subpass.pColorAttachments = &ref;
+    subpass.pResolveAttachments = multisampled ? &resolveRef : nullptr;
 
     VkSubpassDependency dep{};
     dep.srcSubpass = VK_SUBPASS_EXTERNAL;
@@ -485,8 +624,8 @@ bool VkContext::createRenderPass()
 
     VkRenderPassCreateInfo info{};
     info.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
-    info.attachmentCount = 1;
-    info.pAttachments = &colour;
+    info.attachmentCount = multisampled ? 2u : 1u;
+    info.pAttachments = attachments;
     info.subpassCount = 1;
     info.pSubpasses = &subpass;
     info.dependencyCount = 1;
@@ -500,11 +639,15 @@ bool VkContext::createFramebuffers()
     framebuffers_.resize(views_.size());
     for (size_t i = 0; i < views_.size(); ++i)
     {
+        // Order must match the render pass: draw target first, resolve target second.
+        const VkImageView attachments[2] = {
+            colorView_ != VK_NULL_HANDLE ? colorView_ : views_[i], views_[i]};
+
         VkFramebufferCreateInfo info{};
         info.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
         info.renderPass = renderPass_;
-        info.attachmentCount = 1;
-        info.pAttachments = &views_[i];
+        info.attachmentCount = colorView_ != VK_NULL_HANDLE ? 2u : 1u;
+        info.pAttachments = attachments;
         info.width = extent_.width;
         info.height = extent_.height;
         info.layers = 1;
@@ -562,6 +705,9 @@ bool VkContext::createSyncObjects()
 
 void VkContext::destroySwapchain()
 {
+    // Sized to the window, so it goes with the swapchain rather than outliving it.
+    destroyColorTarget();
+
     for (VkFramebuffer fb : framebuffers_)
         vkDestroyFramebuffer(device_, fb, nullptr);
     framebuffers_.clear();
@@ -597,7 +743,7 @@ bool VkContext::recreateSwapchain()
     vkDeviceWaitIdle(device_);
     destroySwapchain();
 
-    if (!createSwapchain() || !createFramebuffers())
+    if (!createSwapchain() || !createColorTarget() || !createFramebuffers())
         return false;
 
     // renderFinished_ is sized by swapchain image count, which can change.
@@ -659,16 +805,19 @@ VkCommandBuffer VkContext::beginFrame()
 void VkContext::beginSwapchainPass(VkCommandBuffer cmd)
 {
     // White: the targets are ink on paper, and the ink shader draws black.
-    VkClearValue clear{};
-    clear.color = {{1.0f, 1.0f, 1.0f, 1.0f}};
+    // Indexed by attachment, so the resolve target needs an entry even though its
+    // load op discards it.
+    VkClearValue clear[2]{};
+    clear[0].color = {{1.0f, 1.0f, 1.0f, 1.0f}};
+    clear[1].color = {{1.0f, 1.0f, 1.0f, 1.0f}};
 
     VkRenderPassBeginInfo pass{};
     pass.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
     pass.renderPass = renderPass_;
     pass.framebuffer = framebuffers_[imageIndex_];
     pass.renderArea.extent = extent_;
-    pass.clearValueCount = 1;
-    pass.pClearValues = &clear;
+    pass.clearValueCount = colorView_ != VK_NULL_HANDLE ? 2u : 1u;
+    pass.pClearValues = clear;
     vkCmdBeginRenderPass(cmd, &pass, VK_SUBPASS_CONTENTS_INLINE);
 
     // Dynamic, so a resize does not mean rebuilding every pipeline.

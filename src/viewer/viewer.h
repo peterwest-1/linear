@@ -36,6 +36,10 @@ struct ViewerOptions
     // trial run no longer completes in half a minute, which is the trade: the panel's
     // slider spans 100 to unlimited, and --speed 0 restores the old behaviour.
     long speed = 5000;
+
+    // Requested multisample count, clamped to what the device supports. 1 disables it
+    // and restores the hard-edged rasterisation the viewer had before.
+    int msaa = 8;
 };
 
 // Opens a window and runs the optimiser on a worker thread, drawing the line set

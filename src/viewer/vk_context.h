@@ -15,6 +15,18 @@ struct VkContextOptions
     // Index into the list vkEnumeratePhysicalDevices returns. -1 picks automatically;
     // every candidate is logged at startup so the number is easy to find.
     int gpuIndex = -1;
+
+    // Requested multisample count, clamped down to whatever the device actually
+    // supports. 1 disables it.
+    //
+    // This is not decoration. Every pixel of the picture is a line edge, and a
+    // one-sample rasteriser gives each of them binary coverage -- a hard staircase --
+    // while the CPU rasteriser splats every sample bilinearly across four pixels. The
+    // window was rendering the cloud visibly worse than savePNG does. Resolving N
+    // samples restores coverage weighting, which is the same thing the splat
+    // approximates; see the note in DensityTarget on why that is exact rather than
+    // merely close for the density path.
+    int msaa = 8;
 };
 
 // Window, instance, device, swapchain and per-frame synchronisation.
@@ -79,6 +91,11 @@ public:
     VkQueue graphicsQueue() const { return graphicsQueue_; }
     uint32_t graphicsFamily() const { return graphicsFamily_; }
     uint32_t imageCount() const { return (uint32_t)images_.size(); }
+
+    // Every pipeline recorded into the swapchain pass must be built with this, and
+    // that includes the ones this class knows nothing about -- the tonemap resolve
+    // and ImGui's.
+    VkSampleCountFlagBits sampleCount() const { return samples_; }
     uint32_t frameIndex() const { return frame_; }
     const char *deviceName() const { return deviceName_.c_str(); }
 
@@ -91,8 +108,11 @@ private:
     bool createInstance();
     bool pickPhysicalDevice(int requested);
     bool createDevice();
+    bool pickSampleCount(int requested);
     bool createSwapchain();
     bool createRenderPass();
+    bool createColorTarget();
+    void destroyColorTarget();
     bool createFramebuffers();
     bool createCommandBuffers();
     bool createSyncObjects();
@@ -121,6 +141,14 @@ private:
     std::vector<VkImage> images_;
     std::vector<VkImageView> views_;
     std::vector<VkFramebuffer> framebuffers_;
+
+    // The multisampled attachment everything is drawn into, resolved to the swapchain
+    // image as the pass ends. Left null when samples_ is 1, in which case the pass has
+    // a single attachment and the swapchain image is drawn to directly.
+    VkSampleCountFlagBits samples_ = VK_SAMPLE_COUNT_1_BIT;
+    VkImage colorImage_ = VK_NULL_HANDLE;
+    VkDeviceMemory colorMemory_ = VK_NULL_HANDLE;
+    VkImageView colorView_ = VK_NULL_HANDLE;
 
     VkRenderPass renderPass_ = VK_NULL_HANDLE;
     VkCommandPool commandPool_ = VK_NULL_HANDLE;

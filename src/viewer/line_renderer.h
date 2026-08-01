@@ -29,7 +29,12 @@ public:
 
     // densityPass may be VK_NULL_HANDLE, in which case only the alpha-blend pipeline
     // is built and Mode::Density is unavailable.
-    bool init(VkContext &ctx, int maxLines, VkRenderPass densityPass);
+    //
+    // Each pipeline's sample count has to match the pass it will be recorded into,
+    // and the two passes choose independently -- the swapchain's colour format and
+    // the density target's float format need not support the same counts.
+    bool init(VkContext &ctx, int maxLines, VkRenderPass densityPass,
+              VkSampleCountFlagBits densitySamples);
     void shutdown(VkDevice device);
 
     bool hasDensityPipeline() const { return densityPipeline_ != VK_NULL_HANDLE; }

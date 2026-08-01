@@ -27,6 +27,7 @@ namespace
         bool noRefit = false;
         // Only the viewer paces itself; a headless run has nobody watching it.
         long speed = 5000;
+        int msaa = 8;
     };
 
     void usage()
@@ -47,7 +48,8 @@ namespace
                      "  --gpu N       pick a specific device (default: automatic)\n"
                      "  --alpha-blend start the viewer on the 8-bit blend path (B toggles)\n"
                      "  --no-refit    orbit without re-aiming the fit at the new angle\n"
-                     "  --speed N     viewer trials/sec, 0 unlimited (default 5000)\n");
+                     "  --speed N     viewer trials/sec, 0 unlimited (default 5000)\n"
+                     "  --msaa N      viewer multisampling, 1 to disable (default 8)\n");
     }
 
     // Returns false on anything malformed -- a mistyped flag silently falling back to
@@ -125,6 +127,8 @@ namespace
                 opt.cfg.white = (float)std::atof(v);
             else if (std::strcmp(a, "--speed") == 0)
                 opt.speed = std::atol(v);
+            else if (std::strcmp(a, "--msaa") == 0)
+                opt.msaa = std::atoi(v);
             else
             {
                 std::fprintf(stderr, "unknown option '%s'\n", a);
@@ -196,6 +200,7 @@ int main(int argc, char **argv)
         vo.startAlphaBlend = opt.alphaBlend;
         vo.noRefit = opt.noRefit;
         vo.speed = opt.speed < 0 ? 0 : opt.speed;
+        vo.msaa = opt.msaa;
 
         Runner::FinalState final;
         const int rc = runViewer(target, opt.cfg, vo, final);

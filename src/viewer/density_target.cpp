@@ -56,9 +56,31 @@ VkFormat DensityTarget::pickFormat(VkPhysicalDevice physical)
     return VK_FORMAT_UNDEFINED;
 }
 
-bool DensityTarget::init(VkContext &ctx, VkFormat format)
+VkSampleCountFlagBits DensityTarget::pickSamples(VkPhysicalDevice physical, VkFormat format,
+                                                 VkSampleCountFlagBits wanted)
+{
+    if (format == VK_FORMAT_UNDEFINED || wanted == VK_SAMPLE_COUNT_1_BIT)
+        return VK_SAMPLE_COUNT_1_BIT;
+
+    VkImageFormatProperties props{};
+    if (vkGetPhysicalDeviceImageFormatProperties(
+            physical, format, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL,
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT, 0,
+            &props) != VK_SUCCESS)
+        return VK_SAMPLE_COUNT_1_BIT;
+
+    const VkSampleCountFlagBits ladder[] = {VK_SAMPLE_COUNT_16_BIT, VK_SAMPLE_COUNT_8_BIT,
+                                            VK_SAMPLE_COUNT_4_BIT, VK_SAMPLE_COUNT_2_BIT};
+    for (VkSampleCountFlagBits bit : ladder)
+        if (bit <= wanted && (props.sampleCounts & bit))
+            return bit;
+    return VK_SAMPLE_COUNT_1_BIT;
+}
+
+bool DensityTarget::init(VkContext &ctx, VkFormat format, VkSampleCountFlagBits samples)
 {
     format_ = format;
+    samples_ = samples;
     return createRenderPass(ctx.device()) &&
            createDescriptors(ctx.device()) &&
            createPipeline(ctx) &&
@@ -67,25 +89,49 @@ bool DensityTarget::init(VkContext &ctx, VkFormat format)
 
 bool DensityTarget::createRenderPass(VkDevice device)
 {
-    VkAttachmentDescription attachment{};
-    attachment.format = format_;
-    attachment.samples = VK_SAMPLE_COUNT_1_BIT;
-    attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-    attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-    attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    attachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    // Ends up ready to sample, so the tonemap pass needs no explicit barrier.
-    attachment.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    const bool multisampled = samples_ != VK_SAMPLE_COUNT_1_BIT;
+
+    VkAttachmentDescription attachments[2]{};
+
+    VkAttachmentDescription &accum = attachments[0];
+    accum.format = format_;
+    accum.samples = samples_;
+    accum.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    accum.storeOp = multisampled ? VK_ATTACHMENT_STORE_OP_DONT_CARE
+                                 : VK_ATTACHMENT_STORE_OP_STORE;
+    accum.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    accum.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    accum.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    // Ends up ready to sample, so the tonemap pass needs no explicit barrier. When
+    // multisampled it is the RESOLVE that gets sampled, and this one is discarded.
+    accum.finalLayout = multisampled ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+                                     : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+    VkAttachmentDescription &resolve = attachments[1];
+    resolve.format = format_;
+    resolve.samples = VK_SAMPLE_COUNT_1_BIT;
+    resolve.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    resolve.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    resolve.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    resolve.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    resolve.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    resolve.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
     VkAttachmentReference ref{};
     ref.attachment = 0;
     ref.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 
+    VkAttachmentReference resolveRef{};
+    resolveRef.attachment = 1;
+    resolveRef.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+
     VkSubpassDescription subpass{};
     subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
     subpass.colorAttachmentCount = 1;
     subpass.pColorAttachments = &ref;
+    // Averaging the samples of a linear quantity IS coverage weighting -- see the
+    // note on pickSamples in the header.
+    subpass.pResolveAttachments = multisampled ? &resolveRef : nullptr;
 
     // Two dependencies: the first orders this pass after the previous frame's
     // sampling of the same image, the second makes the writes visible to the
@@ -107,8 +153,8 @@ bool DensityTarget::createRenderPass(VkDevice device)
 
     VkRenderPassCreateInfo info{};
     info.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
-    info.attachmentCount = 1;
-    info.pAttachments = &attachment;
+    info.attachmentCount = multisampled ? 2u : 1u;
+    info.pAttachments = attachments;
     info.subpassCount = 1;
     info.pSubpasses = &subpass;
     info.dependencyCount = 2;
@@ -219,7 +265,11 @@ bool DensityTarget::createPipeline(VkContext &ctx)
 
     VkPipelineMultisampleStateCreateInfo multisample{};
     multisample.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
-    multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    // The SWAPCHAIN pass's count, not this target's: the tonemap triangle is recorded
+    // into the swapchain pass, and a pipeline whose sample count disagrees with the
+    // pass it is used in is invalid. The two are set independently, so they can
+    // legitimately differ.
+    multisample.rasterizationSamples = ctx.sampleCount();
 
     VkPipelineColorBlendAttachmentState blend{};
     blend.blendEnable = VK_FALSE; // this pass replaces, it does not composite
@@ -315,11 +365,49 @@ bool DensityTarget::createAttachment(VkContext &ctx)
     if (vkCreateImageView(device, &viewInfo, nullptr, &view_) != VK_SUCCESS)
         return false;
 
+    // The multisampled twin the lines are drawn into. Transient: its samples never
+    // leave the pass, only their average does.
+    if (samples_ != VK_SAMPLE_COUNT_1_BIT)
+    {
+        VkImageCreateInfo msaa = image;
+        msaa.samples = samples_;
+        msaa.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;
+        if (vkCreateImage(device, &msaa, nullptr, &msaaImage_) != VK_SUCCESS)
+            return false;
+
+        VkMemoryRequirements msaaReq{};
+        vkGetImageMemoryRequirements(device, msaaImage_, &msaaReq);
+
+        uint32_t msaaType = findMemoryType(ctx.physicalDevice(), msaaReq.memoryTypeBits,
+                                           VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT);
+        if (msaaType == UINT32_MAX)
+            msaaType = findMemoryType(ctx.physicalDevice(), msaaReq.memoryTypeBits,
+                                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        if (msaaType == UINT32_MAX)
+            return false;
+
+        VkMemoryAllocateInfo msaaAlloc{};
+        msaaAlloc.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        msaaAlloc.allocationSize = msaaReq.size;
+        msaaAlloc.memoryTypeIndex = msaaType;
+        if (vkAllocateMemory(device, &msaaAlloc, nullptr, &msaaMemory_) != VK_SUCCESS)
+            return false;
+        vkBindImageMemory(device, msaaImage_, msaaMemory_, 0);
+
+        VkImageViewCreateInfo msaaView = viewInfo;
+        msaaView.image = msaaImage_;
+        if (vkCreateImageView(device, &msaaView, nullptr, &msaaView_) != VK_SUCCESS)
+            return false;
+    }
+
+    // Draw target first, resolve target second -- matching the render pass.
+    const VkImageView attachments[2] = {msaaView_ != VK_NULL_HANDLE ? msaaView_ : view_, view_};
+
     VkFramebufferCreateInfo fb{};
     fb.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
     fb.renderPass = renderPass_;
-    fb.attachmentCount = 1;
-    fb.pAttachments = &view_;
+    fb.attachmentCount = msaaView_ != VK_NULL_HANDLE ? 2u : 1u;
+    fb.pAttachments = attachments;
     fb.width = extent_.width;
     fb.height = extent_.height;
     fb.layers = 1;
@@ -353,10 +441,19 @@ void DensityTarget::destroyAttachment(VkDevice device)
         vkDestroyImage(device, image_, nullptr);
     if (memory_ != VK_NULL_HANDLE)
         vkFreeMemory(device, memory_, nullptr);
+    if (msaaView_ != VK_NULL_HANDLE)
+        vkDestroyImageView(device, msaaView_, nullptr);
+    if (msaaImage_ != VK_NULL_HANDLE)
+        vkDestroyImage(device, msaaImage_, nullptr);
+    if (msaaMemory_ != VK_NULL_HANDLE)
+        vkFreeMemory(device, msaaMemory_, nullptr);
     framebuffer_ = VK_NULL_HANDLE;
     view_ = VK_NULL_HANDLE;
     image_ = VK_NULL_HANDLE;
     memory_ = VK_NULL_HANDLE;
+    msaaView_ = VK_NULL_HANDLE;
+    msaaImage_ = VK_NULL_HANDLE;
+    msaaMemory_ = VK_NULL_HANDLE;
 }
 
 bool DensityTarget::resize(VkContext &ctx)
@@ -367,16 +464,17 @@ bool DensityTarget::resize(VkContext &ctx)
 
 void DensityTarget::beginPass(VkCommandBuffer cmd, VkExtent2D extent)
 {
-    VkClearValue clear{};
-    clear.color = {{0.0f, 0.0f, 0.0f, 0.0f}}; // zero density is clear paper
+    VkClearValue clear[2]{};
+    clear[0].color = {{0.0f, 0.0f, 0.0f, 0.0f}}; // zero density is clear paper
+    clear[1].color = {{0.0f, 0.0f, 0.0f, 0.0f}};
 
     VkRenderPassBeginInfo pass{};
     pass.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
     pass.renderPass = renderPass_;
     pass.framebuffer = framebuffer_;
     pass.renderArea.extent = extent;
-    pass.clearValueCount = 1;
-    pass.pClearValues = &clear;
+    pass.clearValueCount = msaaView_ != VK_NULL_HANDLE ? 2u : 1u;
+    pass.pClearValues = clear;
     vkCmdBeginRenderPass(cmd, &pass, VK_SUBPASS_CONTENTS_INLINE);
 
     VkViewport viewport{};

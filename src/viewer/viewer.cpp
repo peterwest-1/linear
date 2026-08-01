@@ -200,6 +200,7 @@ int runViewer(const Image &target, const OptimizerConfig &cfg, const ViewerOptio
     VkContextOptions vkOpt;
     vkOpt.title = "linear";
     vkOpt.gpuIndex = opt.gpuIndex;
+    vkOpt.msaa = opt.msaa;
 
     VkContext ctx;
     if (!ctx.init(vkOpt))
@@ -213,15 +214,20 @@ int runViewer(const Image &target, const OptimizerConfig &cfg, const ViewerOptio
     // rather than refusing to start.
     DensityTarget density;
     const VkFormat densityFormat = DensityTarget::pickFormat(ctx.physicalDevice());
+    // Asked of the float format separately: it is allowed to support fewer sample
+    // counts than the swapchain's colour format, and the two passes are independent.
+    const VkSampleCountFlagBits densitySamples =
+        DensityTarget::pickSamples(ctx.physicalDevice(), densityFormat, ctx.sampleCount());
     bool densityAvailable = false;
     if (densityFormat != VK_FORMAT_UNDEFINED)
-        densityAvailable = density.init(ctx, densityFormat);
+        densityAvailable = density.init(ctx, densityFormat, densitySamples);
     if (!densityAvailable)
         std::fprintf(stderr, "note: no blendable float format -- using 8-bit alpha "
                              "blending, which measures within a grey level of it anyway\n");
 
     LineRenderer renderer;
-    if (!renderer.init(ctx, cfg.lines, densityAvailable ? density.renderPass() : VK_NULL_HANDLE))
+    if (!renderer.init(ctx, cfg.lines, densityAvailable ? density.renderPass() : VK_NULL_HANDLE,
+                       densitySamples))
     {
         std::fprintf(stderr, "viewer: renderer initialisation failed\n");
         ctx.shutdown();

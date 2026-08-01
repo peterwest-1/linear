@@ -34,7 +34,22 @@ public:
     // alpha-blend path.
     static VkFormat pickFormat(VkPhysicalDevice physical);
 
-    bool init(VkContext &ctx, VkFormat format);
+    // The largest sample count no greater than `wanted` that this format supports as
+    // a colour attachment. Asked separately from VkContext's own because a float
+    // format's multisample support is its own question, and the two are allowed to
+    // differ.
+    //
+    // Multisampling this attachment is not a cosmetic choice. Density is LINEAR --
+    // that is the whole reason the incremental evaluator works -- so averaging N
+    // samples of it is exactly coverage-weighted deposition. A segment covering three
+    // of eight samples contributes three eighths of `ink` to the pixel, which is what
+    // depositLine's bilinear splat is approximating on the CPU. Resolving here does
+    // not merely soften the staircase; it makes the GPU render MORE faithful to
+    // shade() than the single-sample version was.
+    static VkSampleCountFlagBits pickSamples(VkPhysicalDevice physical, VkFormat format,
+                                             VkSampleCountFlagBits wanted);
+
+    bool init(VkContext &ctx, VkFormat format, VkSampleCountFlagBits samples);
     void shutdown(VkDevice device);
 
     // Recreated alongside the swapchain, since it matches the window size.
@@ -62,9 +77,18 @@ private:
     VkFormat format_ = VK_FORMAT_UNDEFINED;
     VkExtent2D extent_{};
 
+    // The resolved, single-sample image -- the one the tonemap pass samples.
     VkImage image_ = VK_NULL_HANDLE;
     VkDeviceMemory memory_ = VK_NULL_HANDLE;
     VkImageView view_ = VK_NULL_HANDLE;
+
+    // The multisampled image the lines are actually drawn into, resolved into image_
+    // at the end of the pass. Null when samples_ is 1.
+    VkSampleCountFlagBits samples_ = VK_SAMPLE_COUNT_1_BIT;
+    VkImage msaaImage_ = VK_NULL_HANDLE;
+    VkDeviceMemory msaaMemory_ = VK_NULL_HANDLE;
+    VkImageView msaaView_ = VK_NULL_HANDLE;
+
     VkFramebuffer framebuffer_ = VK_NULL_HANDLE;
     VkSampler sampler_ = VK_NULL_HANDLE;
 

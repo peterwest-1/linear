@@ -54,7 +54,8 @@ namespace
     // The two line pipelines differ only in fragment shader, blend state and target
     // render pass, so everything else is shared here.
     bool buildPipeline(VkDevice device, VkPipelineLayout layout, VkRenderPass renderPass,
-                       const uint32_t *fragSpv, size_t fragBytes, bool additive, VkPipeline *out)
+                       VkSampleCountFlagBits samples, const uint32_t *fragSpv, size_t fragBytes,
+                       bool additive, VkPipeline *out)
     {
         VkShaderModule vert = createModule(device, kLineVertSpv, sizeof(kLineVertSpv));
         VkShaderModule frag = createModule(device, fragSpv, fragBytes);
@@ -110,7 +111,11 @@ namespace
 
         VkPipelineMultisampleStateCreateInfo multisample{};
         multisample.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
-        multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        // Must match the pass this pipeline is recorded into. With more than one
+        // sample the rasteriser gives each line fractional coverage of the pixels it
+        // straddles instead of all-or-nothing, which is what removes the staircase --
+        // and, on the density path, what makes the deposit coverage-weighted.
+        multisample.rasterizationSamples = samples;
 
         VkPipelineColorBlendAttachmentState blend{};
         blend.blendEnable = VK_TRUE;
@@ -178,7 +183,8 @@ namespace
     }
 }
 
-bool LineRenderer::init(VkContext &ctx, int maxLines, VkRenderPass densityPass)
+bool LineRenderer::init(VkContext &ctx, int maxLines, VkRenderPass densityPass,
+                        VkSampleCountFlagBits densitySamples)
 {
     maxLines_ = maxLines > 0 ? maxLines : 1;
     scratch_.resize((size_t)maxLines_ * 2);
@@ -202,12 +208,14 @@ bool LineRenderer::init(VkContext &ctx, int maxLines, VkRenderPass densityPass)
     }
 
     // Both pipelines are built up front, so the B key switches with no hitch.
-    if (!buildPipeline(device, layout_, ctx.renderPass(), kLineFragSpv, sizeof(kLineFragSpv),
+    if (!buildPipeline(device, layout_, ctx.renderPass(), ctx.sampleCount(), kLineFragSpv,
+                       sizeof(kLineFragSpv),
                        false, &alphaPipeline_))
         return false;
 
     if (densityPass != VK_NULL_HANDLE &&
-        !buildPipeline(device, layout_, densityPass, kDensityFragSpv, sizeof(kDensityFragSpv),
+        !buildPipeline(device, layout_, densityPass, densitySamples, kDensityFragSpv,
+                       sizeof(kDensityFragSpv),
                        true, &densityPipeline_))
         return false;
 
