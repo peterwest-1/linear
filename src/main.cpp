@@ -5,7 +5,12 @@
 #include <string>
 
 #include "image_io.h"
+#include "lines_export.h"
 #include "optimizer.h"
+
+#ifdef LINEAR_HAVE_VIEWER
+#include "viewer.h"
+#endif
 
 namespace
 {
@@ -16,6 +21,9 @@ namespace
         long iters = 1000000;
         std::string out = "result";
         bool reference = false;
+        bool view = false;
+        int gpu = -1;
+        bool alphaBlend = false;
     };
 
     void usage()
@@ -28,7 +36,10 @@ namespace
                      "  --ink F       density per stroke (default 0.10)\n"
                      "  --seed N      RNG seed           (default 12345)\n"
                      "  --out PREFIX  output prefix      (default \"result\")\n"
-                     "  --reference   use the naive evaluator (for validation)\n");
+                     "  --reference   use the naive evaluator (for validation)\n"
+                     "  --view        watch it converge in a window, and orbit it\n"
+                     "  --gpu N       pick a specific device (default: automatic)\n"
+                     "  --alpha-blend start the viewer on the 8-bit blend path (B toggles)\n");
     }
 
     // Returns false on anything malformed -- a mistyped flag silently falling back to
@@ -57,6 +68,18 @@ namespace
                 continue;
             }
 
+            if (std::strcmp(a, "--view") == 0)
+            {
+                opt.view = true;
+                continue;
+            }
+
+            if (std::strcmp(a, "--alpha-blend") == 0)
+            {
+                opt.alphaBlend = true;
+                continue;
+            }
+
             if (i + 1 >= argc)
             {
                 std::fprintf(stderr, "%s needs a value\n", a);
@@ -74,6 +97,8 @@ namespace
                 opt.cfg.seed = (uint64_t)std::strtoull(v, nullptr, 10);
             else if (std::strcmp(a, "--out") == 0)
                 opt.out = v;
+            else if (std::strcmp(a, "--gpu") == 0)
+                opt.gpu = std::atoi(v);
             else
             {
                 std::fprintf(stderr, "unknown option '%s'\n", a);
@@ -111,40 +136,86 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    Optimizer opt_(target, opt.cfg);
-    const double startRmse = opt_.rmse();
+#ifndef LINEAR_HAVE_VIEWER
+    if (opt.view)
+    {
+        std::fprintf(stderr, "built without the viewer -- reconfigure with "
+                             "-DLINEAR_BUILD_VIEWER=ON\n");
+        return 1;
+    }
+#endif
 
     std::printf("%s %dx%d | %d lines | ink %.3f | seed %llu | %s evaluator\n",
                 opt.targetPath, target.w, target.h, opt.cfg.lines, (double)opt.cfg.ink,
                 (unsigned long long)opt.cfg.seed, opt.reference ? "reference" : "incremental");
-    std::printf("start RMSE %.5f\n", startRmse);
 
-    using clock = std::chrono::steady_clock;
-    const auto begin = clock::now();
+    // Both paths converge on these, so the result is saved by one piece of code
+    // regardless of how it was produced.
+    Image result;
+    std::vector<Line> finalLines;
+    double startRmse = 0.0;
+    double finalRmse = 0.0;
 
-    // The naive evaluator runs about four orders of magnitude slower, so it needs a
-    // far shorter reporting interval to show any progress at all.
-    const long report = opt.reference ? 200 : 50000;
-    long accepted = 0;
-
-    for (long i = 1; i <= opt.iters; ++i)
+#ifdef LINEAR_HAVE_VIEWER
+    if (opt.view)
     {
-        if (opt.reference ? opt_.stepReference() : opt_.step())
-            ++accepted;
+        if (opt.reference)
+            std::fprintf(stderr, "note: --reference is ignored under --view; the viewer "
+                                 "always uses the incremental evaluator\n");
 
-        if (i % report == 0 || i == opt.iters)
+        ViewerOptions vo;
+        vo.iters = opt.iters;
+        vo.outPrefix = opt.out;
+        vo.gpuIndex = opt.gpu;
+        vo.startAlphaBlend = opt.alphaBlend;
+
+        Runner::FinalState final;
+        const int rc = runViewer(target, opt.cfg, vo, final);
+        if (rc != 0)
+            return rc;
+
+        result = std::move(final.image);
+        finalLines = std::move(final.lines);
+        startRmse = final.startRmse;
+        finalRmse = final.rmse;
+    }
+    else
+#endif
+    {
+        Optimizer opt_(target, opt.cfg);
+        startRmse = opt_.rmse();
+        std::printf("start RMSE %.5f\n", startRmse);
+
+        using clock = std::chrono::steady_clock;
+        const auto begin = clock::now();
+
+        // The naive evaluator runs about four orders of magnitude slower, so it needs a
+        // far shorter reporting interval to show any progress at all.
+        const long report = opt.reference ? 200 : 50000;
+        long accepted = 0;
+
+        for (long i = 1; i <= opt.iters; ++i)
         {
-            const double secs = std::chrono::duration<double>(clock::now() - begin).count();
-            const double r = opt_.rmse();
-            std::printf("  %9ld  RMSE %.5f  (%5.1f%% of start)  accept %4.1f%%  %8.0f trials/s\n",
-                        i, r, 100.0 * r / (startRmse > 0.0 ? startRmse : 1.0),
-                        100.0 * (double)accepted / (double)i,
-                        secs > 0.0 ? (double)i / secs : 0.0);
-            std::fflush(stdout);
+            if (opt.reference ? opt_.stepReference() : opt_.step())
+                ++accepted;
+
+            if (i % report == 0 || i == opt.iters)
+            {
+                const double secs = std::chrono::duration<double>(clock::now() - begin).count();
+                const double r = opt_.rmse();
+                std::printf("  %9ld  RMSE %.5f  (%5.1f%% of start)  accept %4.1f%%  %8.0f trials/s\n",
+                            i, r, 100.0 * r / (startRmse > 0.0 ? startRmse : 1.0),
+                            100.0 * (double)accepted / (double)i,
+                            secs > 0.0 ? (double)i / secs : 0.0);
+                std::fflush(stdout);
+            }
         }
+
+        result = opt_.render();
+        finalLines = opt_.lines();
+        finalRmse = opt_.rmse();
     }
 
-    const Image result = opt_.render();
     const std::string path = opt.out + ".png";
     if (!savePNG(path.c_str(), result))
     {
@@ -152,7 +223,15 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    std::printf("wrote %s | final RMSE %.5f (%.1f%% of start)\n", path.c_str(), opt_.rmse(),
-                100.0 * opt_.rmse() / (startRmse > 0.0 ? startRmse : 1.0));
+    const std::string linesPath = opt.out + "_lines.txt";
+    if (!saveLines(linesPath.c_str(), finalLines, target.w, target.h))
+    {
+        std::fprintf(stderr, "failed to write '%s'\n", linesPath.c_str());
+        return 1;
+    }
+
+    std::printf("wrote %s and %s | final RMSE %.5f (%.1f%% of start)\n", path.c_str(),
+                linesPath.c_str(), finalRmse,
+                100.0 * finalRmse / (startRmse > 0.0 ? startRmse : 1.0));
     return 0;
 }
