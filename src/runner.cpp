@@ -1,5 +1,6 @@
 #include "runner.h"
 
+#include <algorithm>
 #include <chrono>
 
 namespace
@@ -18,6 +19,18 @@ namespace
     // occasionally so the displayed stats stay honest rather than frozen at whatever
     // happened to be true a moment before the pause.
     constexpr auto kPausedPublishInterval = std::chrono::milliseconds(100);
+
+    // The most banked time a paced worker may spend in one go. Without a cap, a run
+    // held at 500 trials/s and left paused for a minute would come back owed 30,000
+    // trials and burn through them instantly -- which is exactly the jump the pacing
+    // exists to remove.
+    constexpr double kMaxBurstSeconds = 0.1;
+
+    // Bounds on how long the worker sleeps waiting for its next token. The floor
+    // keeps it from spinning at high rates; the ceiling keeps stop, pause and
+    // control changes responsive at very low ones.
+    constexpr auto kMinPacingSleep = std::chrono::microseconds(500);
+    constexpr auto kMaxPacingSleep = std::chrono::microseconds(5000);
 }
 
 Runner::Runner(const Image &target, const OptimizerConfig &cfg, long iters)
@@ -75,6 +88,20 @@ void Runner::setView(float yaw, float pitch)
     controlsPending_.store(true, std::memory_order_relaxed);
 }
 
+void Runner::setSpeed(long trialsPerSecond)
+{
+    std::lock_guard<std::mutex> lock(controlM_);
+    pending_.speed = true;
+    pending_.speedValue = trialsPerSecond < 0 ? 0 : trialsPerSecond;
+    controlsPending_.store(true, std::memory_order_relaxed);
+}
+
+void Runner::resetPacing()
+{
+    tokens_ = 0.0;
+    lastToken_ = std::chrono::steady_clock::now();
+}
+
 void Runner::applyControls()
 {
     PendingControls p;
@@ -92,6 +119,12 @@ void Runner::applyControls()
         opt_.setSigma(p.sigmaValue);
     if (p.ink)
         opt_.setInk(p.inkValue);
+    if (p.speed)
+        speed_ = p.speedValue;
+
+    // Applying a control can take a while -- setInk and setView both re-render the
+    // whole ink buffer -- and that time must not be owed back as trials.
+    resetPacing();
     // Only a real change earns more trials -- re-sending the angle the fit already
     // holds must not top the budget up, or a finished run could be kept alive
     // indefinitely by a UI that posts every frame.
@@ -113,6 +146,7 @@ void Runner::publish(bool finished)
     s.startRmse = Optimizer::rmseOf(opt_.startError(), opt_.width(), opt_.height());
     s.sigma = opt_.sigma();
     s.ink = opt_.inkPerStroke();
+    s.speed = speed_;
     s.activeLines = opt_.activeLines();
     s.totalLines = (int)opt_.lines().size();
     s.yaw = opt_.view().yaw;
@@ -162,6 +196,14 @@ void Runner::workerLoop()
     using clock = std::chrono::steady_clock;
     auto lastPublish = clock::now();
     long sinceClockCheck = 0;
+    resetPacing();
+
+    const auto publishIfDue = [&](clock::time_point now, clock::duration interval, bool finished) {
+        if (now - lastPublish < interval)
+            return;
+        publish(finished);
+        lastPublish = now;
+    };
 
     // Runs until stopped rather than until the trials are spent. Exhausting the budget
     // used to end the thread, which was fine when the finished cloud was only there to
@@ -186,14 +228,35 @@ void Runner::workerLoop()
             // Sleeping rather than spinning: a paused or finished run should not keep
             // a core hot while the user is orbiting the camera looking at it.
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            resetPacing(); // time spent idle is not trials owed
 
-            const auto now = clock::now();
-            if (now - lastPublish >= kPausedPublishInterval)
-            {
-                publish(iters_ >= totalIters_);
-                lastPublish = now;
-            }
+            publishIfDue(clock::now(), kPausedPublishInterval, iters_ >= totalIters_);
             continue;
+        }
+
+        // Pacing. Skipped entirely when unpaced, so the headless-speed path keeps its
+        // original shape -- no clock read, no branch beyond this one.
+        if (speed_ > 0)
+        {
+            const auto now = clock::now();
+            tokens_ += (double)speed_ * std::chrono::duration<double>(now - lastToken_).count();
+            lastToken_ = now;
+            tokens_ = std::min(tokens_, (double)speed_ * kMaxBurstSeconds);
+
+            if (tokens_ < 1.0)
+            {
+                // Publishing has to happen here as well as at the stride check below.
+                // That check only fires every 256 trials, which at 500 trials/s is
+                // half a second -- long enough for the window to look hung, and the
+                // slower the run is paced the worse it would get.
+                publishIfDue(now, kPublishInterval, false);
+
+                const auto due = std::chrono::duration_cast<std::chrono::microseconds>(
+                    std::chrono::duration<double>(1.0 / (double)speed_));
+                std::this_thread::sleep_for(std::clamp(due, kMinPacingSleep, kMaxPacingSleep));
+                continue;
+            }
+            tokens_ -= 1.0;
         }
 
         if (opt_.step())
@@ -208,12 +271,7 @@ void Runner::workerLoop()
         if (++sinceClockCheck >= kClockCheckStride)
         {
             sinceClockCheck = 0;
-            const auto now = clock::now();
-            if (now - lastPublish >= kPublishInterval)
-            {
-                publish(false);
-                lastPublish = now;
-            }
+            publishIfDue(clock::now(), kPublishInterval, false);
         }
     }
 

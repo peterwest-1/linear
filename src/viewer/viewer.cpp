@@ -237,6 +237,9 @@ int runViewer(const Image &target, const OptimizerConfig &cfg, const ViewerOptio
     camera.halfH = norm.halfH;
 
     Runner runner(target, cfg, opt.iters);
+    // Before start(), so the first trial is already paced rather than a burst of them
+    // going through at full speed while the request is still in the channel.
+    runner.setSpeed(opt.speed);
     runner.start();
 
     UiPanel ui;

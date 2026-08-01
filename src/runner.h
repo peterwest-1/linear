@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <mutex>
 #include <thread>
@@ -18,6 +19,9 @@ struct RunStats
     double startRmse = 0.0;
     float sigma = 0.0f;
     float ink = 0.0f;
+
+    // Trials per second the worker is being held to; 0 is unlimited.
+    long speed = 0;
 
     int activeLines = 0; // segments still in the picture
     int totalLines = 0;  // the ceiling from OptimizerConfig::lines
@@ -64,6 +68,16 @@ public:
     void setInk(float ink);
     void setView(float yaw, float pitch);
 
+    // Caps the trial rate. 0 removes the cap.
+    //
+    // Not a performance knob -- a viewing one. Flat out, the interesting part of a
+    // run is over before it can be watched: the error curve is steepest in its first
+    // few thousand trials, so a refit reassembles the picture in a fraction of a
+    // second and everything after that is refinement too slow to see. Holding the
+    // worker to a few thousand trials a second is what makes the segments visibly
+    // migrate rather than jump.
+    void setSpeed(long trialsPerSecond);
+
     // Hands the newest published snapshot to the caller, who then owns it outright.
     // Returns false if nothing has been published since the last successful call, so
     // the renderer can skip re-uploading a vertex buffer that has not changed.
@@ -106,15 +120,23 @@ private:
     // Tops the trial budget back up after a refit. Worker thread only.
     void grantRefitBudget();
 
+    // Restarts the token bucket from empty. Worker thread only. Called wherever the
+    // worker has been doing something other than stepping -- paused, finished, or
+    // applying a control -- so that time does not bank up into a burst on the way
+    // back in, which would defeat the point of pacing at all.
+    void resetPacing();
+
     struct PendingControls
     {
         bool sigma = false;
         bool ink = false;
         bool view = false;
+        bool speed = false;
         float sigmaValue = 0.0f;
         float inkValue = 0.0f;
         float yaw = 0.0f;
         float pitch = 0.0f;
+        long speedValue = 0;
     };
 
     Image target_;
@@ -124,6 +146,13 @@ private:
 
     long iters_ = 0;    // worker-thread only, no synchronisation needed
     long accepted_ = 0; // ditto
+
+    // Pacing, all worker-owned. A token is one permitted trial; they accrue at
+    // speed_ per second and are spent one per step(). Nothing else reads them, so
+    // none of it needs synchronising.
+    long speed_ = 0; // 0 = unlimited, and the default: only the viewer paces itself
+    double tokens_ = 0.0;
+    std::chrono::steady_clock::time_point lastToken_{};
 
     std::thread worker_;
     mutable std::mutex m_;

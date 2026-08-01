@@ -13,6 +13,22 @@ namespace
     // costs nothing and leaves room for a texture being added later.
     constexpr uint32_t kDescriptorCount = 8;
 
+    // Top of the speed slider. Past a certain rate pacing stops meaning anything --
+    // the optimiser cannot hit a million trials a second on any target worth watching
+    // -- so the last stop is given over to "unlimited", which the Runner spells as 0.
+    constexpr float kSpeedMax = 1000000.0f;
+    constexpr float kSpeedMin = 100.0f;
+
+    long speedToRunner(float slider)
+    {
+        return slider >= kSpeedMax ? 0 : (long)slider;
+    }
+
+    float speedFromRunner(long speed)
+    {
+        return speed <= 0 ? kSpeedMax : (float)speed;
+    }
+
     void checkVk(VkResult r)
     {
         if (r != VK_SUCCESS)
@@ -142,6 +158,7 @@ void UiPanel::build(Runner &runner, const RunStats &stats, Settings &settings, f
     {
         ink_ = stats.ink > 0.0f ? stats.ink : ink_;
         sigma_ = stats.sigma > 0.0f ? stats.sigma : sigma_;
+        speed_ = speedFromRunner(stats.speed);
         seeded_ = true;
     }
 
@@ -149,12 +166,23 @@ void UiPanel::build(Runner &runner, const RunStats &stats, Settings &settings, f
     ImGui_ImplGlfw_NewFrame();
     ImGui::NewFrame();
 
+    // Averaged over half a second rather than taken per frame: the worker publishes on
+    // its own schedule, so a per-frame difference is mostly sampling noise.
+    rateWindow_ += ImGui::GetIO().DeltaTime;
+    if (rateWindow_ >= 0.5f)
+    {
+        measuredRate_ = (float)(stats.iters - rateIters_) / rateWindow_;
+        rateIters_ = stats.iters;
+        rateWindow_ = 0.0f;
+    }
+
     ImGui::SetNextWindowPos(ImVec2(12.0f, 12.0f), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSize(ImVec2(330.0f, 0.0f), ImGuiCond_FirstUseEver);
     ImGui::Begin("linear");
 
     // --- what the run is doing ------------------------------------------------
-    ImGui::Text("%ld iters   %.0f fps", stats.iters, (double)fps);
+    ImGui::Text("%ld iters   %.0f trials/s   %.0f fps", stats.iters, (double)measuredRate_,
+                (double)fps);
     ImGui::Text("RMSE %.5f  (%.1f%% of start)", stats.rmse,
                 100.0 * stats.rmse / (stats.startRmse > 0.0 ? stats.startRmse : 1.0));
     ImGui::Text("accept %.1f%%   %d/%d segments",
@@ -179,6 +207,16 @@ void UiPanel::build(Runner &runner, const RunStats &stats, Settings &settings, f
         runner.setSigma(sigma_);
     ImGui::SetItemTooltip("Mutation step size in pixels. Large explores, small refines.");
 
+    // Logarithmic because the useful range spans four decades: a few hundred trials a
+    // second to watch individual segments move, tens of thousands to converge in a
+    // reasonable time.
+    if (ImGui::SliderFloat("speed", &speed_, kSpeedMin, kSpeedMax,
+                           speed_ >= kSpeedMax ? "unlimited" : "%.0f trials/s",
+                           ImGuiSliderFlags_Logarithmic))
+        runner.setSpeed(speedToRunner(speed_));
+    ImGui::SetItemTooltip("How fast the optimiser is allowed to run. Slow it down to "
+                          "watch the cloud migrate after a refit.");
+
     // Adopt whatever the run actually holds while the slider is idle. With --adapt the
     // optimiser moves sigma itself, and a slider frozen at the last value the user set
     // would be quietly lying about the state of the run.
@@ -188,6 +226,7 @@ void UiPanel::build(Runner &runner, const RunStats &stats, Settings &settings, f
             sigma_ = stats.sigma;
         if (stats.ink > 0.0f)
             ink_ = stats.ink;
+        speed_ = speedFromRunner(stats.speed);
     }
 
     ImGui::Separator();

@@ -223,3 +223,130 @@ TEST(Runner, PauseHaltsProgressAndResumeContinuesIt)
 
     runner.requestStop();
 }
+
+// ---------------------------------------------------------------------------
+// Pacing
+//
+// The trial rate is a viewing control: flat out, a refit reassembles the picture
+// faster than the eye can follow it. Absolute counts are hopeless to assert -- the
+// machine, the build and the sanitizer all move them by an order of magnitude -- so
+// these compare a paced runner against an unpaced one over the same wall clock.
+// ---------------------------------------------------------------------------
+
+namespace
+{
+    // Trials completed in `ms` milliseconds at the given cap. 0 is unlimited.
+    long trialsIn(long speed, int ms)
+    {
+        Runner runner(discTarget(), smallConfig(), 100000000L);
+        runner.setSpeed(speed);
+        runner.start();
+        std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+        const long iters = runner.stats().iters;
+        runner.requestStop();
+        return iters;
+    }
+}
+
+TEST(Runner, UnpacedByDefault)
+{
+    Runner runner(discTarget(), smallConfig(), 1000);
+    EXPECT_EQ(runner.stats().speed, 0) << "a Runner paced itself without being asked to";
+}
+
+// Deliberately a ratio, not a count. 200 trials/s is far enough below what any build
+// manages unpaced -- including a ThreadSanitizer one -- that the gap survives a very
+// slow machine.
+TEST(Runner, SpeedCapHoldsTheTrialRateDown)
+{
+    const long unpaced = trialsIn(0, 400);
+    const long paced = trialsIn(200, 400);
+
+    // Skipped rather than failed when the reference run is too slow to compare
+    // against -- on a loaded machine, or under a sanitizer, the gap can close for
+    // reasons that have nothing to do with pacing. An inconclusive test should say so.
+    if (unpaced < 2000)
+        GTEST_SKIP() << "the unpaced run managed only " << unpaced
+                     << " trials in 400ms; too loaded to compare against";
+
+    EXPECT_GT(paced, 0) << "a paced runner stopped entirely";
+    EXPECT_LT(paced, unpaced / 10) << "the cap did not hold the rate down";
+}
+
+// The failure this guards against is specific and invisible in the numbers: publishes
+// used to be gated behind a 256-trial stride, which at a few hundred trials a second
+// is most of a second between frames. The window would look hung rather than slow --
+// which is the opposite of the point of pacing it.
+TEST(Runner, APacedRunnerStillPublishesOften)
+{
+    Runner runner(discTarget(), smallConfig(), 100000000L);
+    runner.setSpeed(300);
+    runner.start();
+
+    std::vector<Line> lines;
+    RunStats stats;
+    int published = 0;
+    for (int i = 0; i < 400; ++i)
+    {
+        if (runner.snapshot(lines, stats))
+            ++published;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+
+    // 400ms at the 8ms publish interval is up to 50; anything in double figures means
+    // the renderer is being fed rather than starved.
+    EXPECT_GT(published, 10) << "only " << published << " snapshots in 400ms of paced running";
+    runner.requestStop();
+}
+
+TEST(Runner, SpeedCanBeChangedMidRun)
+{
+    Runner runner(discTarget(), smallConfig(), 100000000L);
+    runner.setSpeed(500);
+    runner.start();
+
+    for (int i = 0; i < 400 && runner.stats().speed != 500; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    ASSERT_EQ(runner.stats().speed, 500) << "the initial cap never reached the worker";
+
+    runner.setSpeed(0);
+    RunStats stats;
+    for (int i = 0; i < 400; ++i)
+    {
+        stats = runner.stats();
+        if (stats.speed == 0)
+            break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    EXPECT_EQ(stats.speed, 0) << "the cap was never lifted";
+
+    // And lifting it actually lets the run go: a hundred trials at the old cap would
+    // have taken 200ms.
+    const long before = runner.stats().iters;
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    EXPECT_GT(runner.stats().iters - before, 200) << "the run stayed paced after the lift";
+
+    runner.requestStop();
+}
+
+// A pause banks no trials. Without the reset, pausing for ten seconds at 500 trials/s
+// would owe 5000 of them on resume and fire the lot off instantly -- exactly the jump
+// pacing exists to remove.
+TEST(Runner, PausingDoesNotBankTrials)
+{
+    Runner runner(discTarget(), smallConfig(), 100000000L);
+    runner.setSpeed(400);
+    runner.start();
+
+    runner.setPaused(true);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+
+    const long settled = runner.stats().iters;
+    runner.setPaused(false);
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+    // 100ms at 400/s is 40 trials, plus the burst cap of 100ms worth. Generous, but
+    // an unbanked resume would show up here as hundreds.
+    EXPECT_LT(runner.stats().iters - settled, 250L) << "the pause was paid back as a burst";
+    runner.requestStop();
+}

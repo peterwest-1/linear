@@ -21,6 +21,21 @@ struct ViewerOptions
     // the picture stays where it was -- the original behaviour, and still the way to
     // see the cloud scramble as you turn it. The panel toggles this at runtime.
     bool noRefit = false;
+
+    // Trials per second, 0 for unlimited.
+    //
+    // Paced by default, unlike the headless run, because the viewer exists to be
+    // watched. The number comes from the shape of a refit rather than from taste.
+    // Measured on assets/t3_sphere.png at the defaults, re-aiming a converged run to
+    // yaw 0.8 / pitch 0.25 recovers 13% of the scrambled error in the first 2k
+    // trials, 46% by 10k and 84% by 50k; the remaining 16% takes another 750k. So the
+    // reassembly worth looking at is essentially the first 50k trials, and unpaced --
+    // around 39k trials/s on this machine -- that is over in a second and a bit.
+    //
+    // 5000 stretches those 50k trials across ten seconds. It also means a full 1M
+    // trial run no longer completes in half a minute, which is the trade: the panel's
+    // slider spans 100 to unlimited, and --speed 0 restores the old behaviour.
+    long speed = 5000;
 };
 
 // Opens a window and runs the optimiser on a worker thread, drawing the line set

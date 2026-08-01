@@ -56,4 +56,14 @@ private:
     bool seeded_ = false;
     float ink_ = 0.1f;
     float sigma_ = 16.0f;
+
+    // Trials per second, held as a float so the slider can be logarithmic. The top
+    // stop means unlimited, which the Runner spells as 0 -- see kSpeedMax.
+    float speed_ = 5000.0f;
+
+    // Measured trial rate, which is not the same thing as the cap above: the cap can
+    // sit above what the machine will actually do, and then only this tells you so.
+    float rateWindow_ = 0.0f;
+    long rateIters_ = 0;
+    float measuredRate_ = 0.0f;
 };
