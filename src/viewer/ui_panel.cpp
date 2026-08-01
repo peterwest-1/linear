@@ -1,0 +1,222 @@
+#include "ui_panel.h"
+
+#include <cstdio>
+
+#include "imgui.h"
+#include "imgui_impl_glfw.h"
+#include "imgui_impl_vulkan.h"
+
+namespace
+{
+    // ImGui's Vulkan backend allocates one combined image sampler per texture it is
+    // given, and this panel has exactly one: the font atlas. A handful of spare sets
+    // costs nothing and leaves room for a texture being added later.
+    constexpr uint32_t kDescriptorCount = 8;
+
+    void checkVk(VkResult r)
+    {
+        if (r != VK_SUCCESS)
+            std::fprintf(stderr, "imgui: vulkan call failed (%d)\n", (int)r);
+    }
+}
+
+bool UiPanel::init(VkContext &ctx)
+{
+    VkDescriptorPoolSize size{};
+    size.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    size.descriptorCount = kDescriptorCount;
+
+    VkDescriptorPoolCreateInfo poolInfo{};
+    poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+    // The backend frees individual sets when a texture goes away, which is only legal
+    // out of a pool created with this flag.
+    poolInfo.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
+    poolInfo.maxSets = kDescriptorCount;
+    poolInfo.poolSizeCount = 1;
+    poolInfo.pPoolSizes = &size;
+
+    if (vkCreateDescriptorPool(ctx.device(), &poolInfo, nullptr, &pool_) != VK_SUCCESS)
+    {
+        std::fprintf(stderr, "imgui: could not create a descriptor pool\n");
+        return false;
+    }
+
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+
+    ImGuiIO &io = ImGui::GetIO();
+    // No imgui.ini: the panel has one fixed position and nothing worth persisting, and
+    // writing a file into whatever directory the binary was run from would be rude.
+    io.IniFilename = nullptr;
+    ImGui::StyleColorsDark();
+
+    // install_callbacks = true, and this runs AFTER the viewer has installed its own.
+    // The backend chains to whatever was there before, so both get the event: ImGui
+    // updates its input state, then the camera handlers run and check wantsMouse().
+    // Initialising in the other order would silently lose every camera drag.
+    if (!ImGui_ImplGlfw_InitForVulkan(ctx.window(), true))
+    {
+        std::fprintf(stderr, "imgui: GLFW backend failed\n");
+        ImGui::DestroyContext();
+        vkDestroyDescriptorPool(ctx.device(), pool_, nullptr);
+        pool_ = VK_NULL_HANDLE;
+        return false;
+    }
+    glfwReady_ = true;
+
+    ImGui_ImplVulkan_InitInfo info{};
+    info.Instance = ctx.instance();
+    info.PhysicalDevice = ctx.physicalDevice();
+    info.Device = ctx.device();
+    info.QueueFamily = ctx.graphicsFamily();
+    info.Queue = ctx.graphicsQueue();
+    info.DescriptorPool = pool_;
+    // The swapchain pass, which is where the panel is recorded. Only compatibility
+    // matters here, not identity -- a swapchain rebuild makes a new framebuffer but
+    // the pass keeps its one attachment in the same format, so the pipeline built
+    // against this handle stays valid across a resize.
+    info.RenderPass = ctx.renderPass();
+    info.Subpass = 0;
+    info.MinImageCount = 2;
+    info.ImageCount = ctx.imageCount() < 2 ? 2 : ctx.imageCount();
+    info.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
+    info.CheckVkResultFn = checkVk;
+
+    if (!ImGui_ImplVulkan_Init(&info))
+    {
+        std::fprintf(stderr, "imgui: Vulkan backend failed\n");
+        ImGui_ImplGlfw_Shutdown();
+        glfwReady_ = false;
+        ImGui::DestroyContext();
+        vkDestroyDescriptorPool(ctx.device(), pool_, nullptr);
+        pool_ = VK_NULL_HANDLE;
+        return false;
+    }
+    vulkanReady_ = true;
+
+    // The font atlas uploads itself on the first frame that needs it, so there is no
+    // one-off command buffer to submit here.
+    ready_ = true;
+    return true;
+}
+
+void UiPanel::shutdown(VkDevice device)
+{
+    if (vulkanReady_)
+    {
+        ImGui_ImplVulkan_Shutdown();
+        vulkanReady_ = false;
+    }
+    if (glfwReady_)
+    {
+        ImGui_ImplGlfw_Shutdown();
+        glfwReady_ = false;
+    }
+    if (ready_ || pool_ != VK_NULL_HANDLE)
+        ImGui::DestroyContext();
+    if (pool_ != VK_NULL_HANDLE)
+    {
+        vkDestroyDescriptorPool(device, pool_, nullptr);
+        pool_ = VK_NULL_HANDLE;
+    }
+    ready_ = false;
+}
+
+bool UiPanel::wantsMouse() const
+{
+    return ready_ && ImGui::GetCurrentContext() != nullptr && ImGui::GetIO().WantCaptureMouse;
+}
+
+bool UiPanel::wantsKeyboard() const
+{
+    return ready_ && ImGui::GetCurrentContext() != nullptr && ImGui::GetIO().WantCaptureKeyboard;
+}
+
+void UiPanel::build(Runner &runner, const RunStats &stats, Settings &settings, float fps,
+                    bool densityMode)
+{
+    if (!ready_)
+        return;
+
+    if (!seeded_)
+    {
+        ink_ = stats.ink > 0.0f ? stats.ink : ink_;
+        sigma_ = stats.sigma > 0.0f ? stats.sigma : sigma_;
+        seeded_ = true;
+    }
+
+    ImGui_ImplVulkan_NewFrame();
+    ImGui_ImplGlfw_NewFrame();
+    ImGui::NewFrame();
+
+    ImGui::SetNextWindowPos(ImVec2(12.0f, 12.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(330.0f, 0.0f), ImGuiCond_FirstUseEver);
+    ImGui::Begin("linear");
+
+    // --- what the run is doing ------------------------------------------------
+    ImGui::Text("%ld iters   %.0f fps", stats.iters, (double)fps);
+    ImGui::Text("RMSE %.5f  (%.1f%% of start)", stats.rmse,
+                100.0 * stats.rmse / (stats.startRmse > 0.0 ? stats.startRmse : 1.0));
+    ImGui::Text("accept %.1f%%   %d/%d segments",
+                stats.iters > 0 ? 100.0 * (double)stats.accepted / (double)stats.iters : 0.0,
+                stats.activeLines, stats.totalLines);
+    ImGui::TextUnformatted(stats.finished  ? "finished"
+                           : runner.paused() ? "paused"
+                                             : "running");
+
+    ImGui::Separator();
+
+    // --- the two live values --------------------------------------------------
+    //
+    // Both are posted to the Runner rather than applied here: the Optimizer lives on
+    // the worker thread. Ink costs a full re-render to change, which is why it is only
+    // sent when the slider actually moved.
+    if (ImGui::SliderFloat("ink", &ink_, 0.01f, 0.40f, "%.3f"))
+        runner.setInk(ink_);
+    ImGui::SetItemTooltip("Optical density per stroke. Darker strokes, fewer needed.");
+
+    if (ImGui::SliderFloat("sigma", &sigma_, 0.3f, 64.0f, "%.2f", ImGuiSliderFlags_Logarithmic))
+        runner.setSigma(sigma_);
+    ImGui::SetItemTooltip("Mutation step size in pixels. Large explores, small refines.");
+
+    // Adopt whatever the run actually holds while the slider is idle. With --adapt the
+    // optimiser moves sigma itself, and a slider frozen at the last value the user set
+    // would be quietly lying about the state of the run.
+    if (!ImGui::IsAnyItemActive())
+    {
+        if (stats.sigma > 0.0f)
+            sigma_ = stats.sigma;
+        if (stats.ink > 0.0f)
+            ink_ = stats.ink;
+    }
+
+    ImGui::Separator();
+
+    // --- where the picture resolves -------------------------------------------
+    ImGui::Checkbox("refit to view on orbit", &settings.refitOnOrbit);
+    ImGui::SetItemTooltip("Let go of an orbit drag and the cloud rearranges so the "
+                          "picture resolves from there instead of the front.");
+
+    const bool front = stats.yaw == 0.0f && stats.pitch == 0.0f;
+    if (front)
+        ImGui::TextUnformatted("fitting: front view");
+    else
+        ImGui::Text("fitting: yaw %+.1f deg  pitch %+.1f deg",
+                    (double)stats.yaw * 57.2957795, (double)stats.pitch * 57.2957795);
+
+    ImGui::Separator();
+    ImGui::TextDisabled("%s blending -- drag orbit, scroll zoom,\nF front, B blend, "
+                        "space pause, S save, esc quit",
+                        densityMode ? "density" : "alpha");
+
+    ImGui::End();
+    ImGui::Render();
+}
+
+void UiPanel::render(VkCommandBuffer cmd)
+{
+    if (!ready_)
+        return;
+    if (ImDrawData *data = ImGui::GetDrawData())
+        ImGui_ImplVulkan_RenderDrawData(data, cmd);
+}

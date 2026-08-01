@@ -16,6 +16,17 @@ struct RunStats
     long accepted = 0;
     double rmse = 0.0;
     double startRmse = 0.0;
+    float sigma = 0.0f;
+    float ink = 0.0f;
+
+    int activeLines = 0; // segments still in the picture
+    int totalLines = 0;  // the ceiling from OptimizerConfig::lines
+
+    // The orbit the fit is currently aimed at, in radians. Not the camera's -- the
+    // camera can be anywhere; this is where the picture actually resolves.
+    float yaw = 0.0f;
+    float pitch = 0.0f;
+
     bool finished = false; // the worker has run out of trials or been stopped
 };
 
@@ -41,6 +52,17 @@ public:
     void requestStop();
     void setPaused(bool paused);
     bool paused() const { return paused_.load(std::memory_order_relaxed); }
+
+    // Live controls, safe to call from the render thread.
+    //
+    // These are REQUESTS, not calls: the Optimizer belongs to the worker and touching
+    // it from here would be the data race this class exists to prevent. The newest
+    // value of each wins, so a slider dragged across sixty frames leaves one pending
+    // change rather than sixty queued ones -- which matters for setInk and setView,
+    // where applying one costs a full re-render.
+    void setSigma(float sigma);
+    void setInk(float ink);
+    void setView(float yaw, float pitch);
 
     // Hands the newest published snapshot to the caller, who then owns it outright.
     // Returns false if nothing has been published since the last successful call, so
@@ -78,9 +100,27 @@ private:
     void workerLoop();
     void publish(bool finished);
 
+    // Drains pending_ and hands it to the Optimizer. Worker thread only.
+    void applyControls();
+
+    // Tops the trial budget back up after a refit. Worker thread only.
+    void grantRefitBudget();
+
+    struct PendingControls
+    {
+        bool sigma = false;
+        bool ink = false;
+        bool view = false;
+        float sigmaValue = 0.0f;
+        float inkValue = 0.0f;
+        float yaw = 0.0f;
+        float pitch = 0.0f;
+    };
+
     Image target_;
     Optimizer opt_;
-    long totalIters_ = 0;
+    long totalIters_ = 0; // worker-thread only past construction; a refit extends it
+    long budget_ = 0;     // what the run was originally given, for refits to draw on
 
     long iters_ = 0;    // worker-thread only, no synchronisation needed
     long accepted_ = 0; // ditto
@@ -98,6 +138,16 @@ private:
     RunStats stats_{};
     uint64_t generation_ = 0; // bumped on every publish
     uint64_t consumed_ = 0;   // generation the renderer last took
+
+    // Its own mutex, not m_: a control arriving from the UI has nothing to do with
+    // publishing, and sharing the lock would put a slider drag in the way of the
+    // renderer picking up snapshots.
+    mutable std::mutex controlM_;
+    PendingControls pending_;
+
+    // Read once per trial, so it has to be cheap and lock-free. The mutex is only
+    // taken when this says there is something to take it for.
+    std::atomic<bool> controlsPending_{false};
 
     std::atomic<bool> stop_{false};
     std::atomic<bool> paused_{false};

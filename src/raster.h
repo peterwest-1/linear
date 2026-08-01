@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "line.h"
+#include "view.h"
 
 // Rasterisation convention: pixel (i,j) has its centre at the integer coordinate
 // (i,j), so a sample landing exactly on (3,4) deposits all of its weight into that
@@ -70,9 +71,27 @@ inline void traverseSegment(float x0, float y0, float x1, float y1, int w, int h
     }
 }
 
+// Walks a segment as the given view sees it. A retired segment is walked as nothing at
+// all -- the check lives here, in the one place every deposit and every dirty-pixel
+// mark passes through, so the two can never disagree about which segments exist.
+template <typename F>
+inline void traverseLine(const Line &line, const ViewProjection &view, int w, int h, F fn)
+{
+    if (!line.active)
+        return;
+
+    float ax = 0.0f, ay = 0.0f, bx = 0.0f, by = 0.0f;
+    view.project(line.x0, line.y0, line.z0, ax, ay);
+    view.project(line.x1, line.y1, line.z1, bx, by);
+    traverseSegment(ax, ay, bx, by, w, h, fn);
+}
+
+// Front view, where the projection is the identity.
 template <typename F>
 inline void traverseLine(const Line &line, int w, int h, F fn)
 {
+    if (!line.active)
+        return;
     traverseSegment(line.x0, line.y0, line.x1, line.y1, w, h, fn);
 }
 
@@ -87,6 +106,12 @@ inline void traverseLine(const Line &line, int w, int h, F fn)
 inline void depositLine(std::vector<float> &ink, int w, int h, const Line &line, float amount)
 {
     traverseLine(line, w, h, [&](size_t i, float weight) { ink[i] += amount * weight; });
+}
+
+inline void depositLine(std::vector<float> &ink, int w, int h, const ViewProjection &view,
+                        const Line &line, float amount)
+{
+    traverseLine(line, view, w, h, [&](size_t i, float weight) { ink[i] += amount * weight; });
 }
 
 // Converts accumulated density to a displayable value in [0,1].

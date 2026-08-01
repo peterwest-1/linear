@@ -10,6 +10,7 @@
 #include "lines_export.h"
 #include "runner.h"
 #include "transform.h"
+#include "ui_panel.h"
 #include "vk_context.h"
 
 namespace
@@ -22,6 +23,8 @@ namespace
         Runner *runner = nullptr;
         OrbitCamera *camera = nullptr;
         const ViewerOptions *opt = nullptr;
+        UiPanel *ui = nullptr;
+        UiPanel::Settings *settings = nullptr;
         bool *densityMode = nullptr;
         bool densityAvailable = false;
 
@@ -36,6 +39,22 @@ namespace
         return static_cast<WindowState *>(glfwGetWindowUserPointer(w));
     }
 
+    bool uiHasMouse(const WindowState *s) { return s->ui && s->ui->wantsMouse(); }
+
+    // Hands the camera's orientation to the optimiser, which re-aims the fit at it: the
+    // segments then rearrange until the picture resolves from where you are standing
+    // rather than from the front.
+    //
+    // Sent when a drag ENDS rather than every frame it moves. A refit re-renders the
+    // whole ink buffer and rebaselines the error, and doing that sixty times a second
+    // through a drag would spend the run's trials on angles nobody stopped at.
+    void commitFitAngle(WindowState *s)
+    {
+        if (!s->runner || !s->camera || !s->settings || !s->settings->refitOnOrbit)
+            return;
+        s->runner->setView(s->camera->yaw, s->camera->pitch);
+    }
+
     void onFramebufferSize(GLFWwindow *w, int, int)
     {
         if (WindowState *s = stateOf(w))
@@ -48,10 +67,27 @@ namespace
         if (!s)
             return;
         const bool down = action == GLFW_PRESS;
+
+        // A press over the panel belongs to the panel. A RELEASE is always honoured,
+        // whoever it lands on -- letting go of an orbit drag on top of the panel would
+        // otherwise leave the camera stuck following the mouse forever.
+        if (down && uiHasMouse(s))
+            return;
+
         if (button == GLFW_MOUSE_BUTTON_LEFT)
+        {
+            const bool wasOrbiting = s->orbiting;
             s->orbiting = down;
+            if (wasOrbiting && !down)
+                commitFitAngle(s);
+        }
         else if (button == GLFW_MOUSE_BUTTON_RIGHT || button == GLFW_MOUSE_BUTTON_MIDDLE)
+        {
+            // Pan and zoom are framing, not orientation -- they move where the picture
+            // sits in the window, not the direction it is seen from, so neither one
+            // needs a refit.
             s->panning = down;
+        }
         glfwGetCursorPos(w, &s->lastX, &s->lastY);
     }
 
@@ -81,7 +117,7 @@ namespace
     void onScroll(GLFWwindow *w, double, double yoffset)
     {
         WindowState *s = stateOf(w);
-        if (s && s->camera)
+        if (s && s->camera && !uiHasMouse(s))
             s->camera->zoomBy((float)yoffset);
     }
 
@@ -92,6 +128,8 @@ namespace
         WindowState *s = stateOf(w);
         if (!s)
             return;
+        if (s->ui && s->ui->wantsKeyboard())
+            return; // the panel has a widget focused; the keystroke is its business
 
         switch (key)
         {
@@ -107,7 +145,13 @@ namespace
         case GLFW_KEY_F:
         case GLFW_KEY_HOME:
             if (s->camera)
+            {
                 s->camera->snapFront();
+                // Aims the fit back at the front too, so F is a way back to the
+                // original picture and not just a way to look at the current one
+                // head-on. Costs nothing when the fit is already there.
+                commitFitAngle(s);
+            }
             break;
 
         case GLFW_KEY_B:
@@ -195,11 +239,17 @@ int runViewer(const Image &target, const OptimizerConfig &cfg, const ViewerOptio
     Runner runner(target, cfg, opt.iters);
     runner.start();
 
+    UiPanel ui;
+    UiPanel::Settings settings;
+    settings.refitOnOrbit = !opt.noRefit;
+
     WindowState state;
     state.ctx = &ctx;
     state.runner = &runner;
     state.camera = &camera;
     state.opt = &opt;
+    state.ui = &ui;
+    state.settings = &settings;
     state.densityMode = &densityMode;
     state.densityAvailable = densityAvailable && renderer.hasDensityPipeline();
     glfwSetWindowUserPointer(ctx.window(), &state);
@@ -209,11 +259,19 @@ int runViewer(const Image &target, const OptimizerConfig &cfg, const ViewerOptio
     glfwSetCursorPosCallback(ctx.window(), onCursorPos);
     glfwSetScrollCallback(ctx.window(), onScroll);
 
+    // After the camera handlers, never before: the ImGui backend chains to whatever it
+    // finds installed, so this order is what lets both see each event.
+    if (!ui.init(ctx))
+        std::fprintf(stderr, "note: no control panel -- the keys below still work\n");
+
     std::printf("  drag orbit | scroll zoom | F front | B blend mode | space pause | S save | esc quit\n");
+    std::printf("  letting go of an orbit drag re-aims the fit at that angle "
+                "(toggle in the panel)\n");
 
     using clock = std::chrono::steady_clock;
     auto lastTitle = clock::now();
     int framesSinceTitle = 0;
+    float fps = 0.0f;
 
     std::vector<Line> lines;
     RunStats stats;
@@ -235,6 +293,11 @@ int runViewer(const Image &target, const OptimizerConfig &cfg, const ViewerOptio
         if (ctx.consumeSwapchainRecreated() && densityAvailable)
             density.resize(ctx);
 
+        // Built here rather than at the top of the loop so a skipped frame -- a
+        // rebuild, a minimised window -- does not leave a set of draw data behind that
+        // nothing ever records.
+        ui.build(runner, stats, settings, fps, densityMode);
+
         const glm::mat4 viewProj = camera.viewProj(ctx.aspect());
 
         // Compensates for the image being magnified into the window -- without this
@@ -253,6 +316,7 @@ int runViewer(const Image &target, const OptimizerConfig &cfg, const ViewerOptio
             // Pass 2: resolve it with exp(-density), which is shade() verbatim.
             ctx.beginSwapchainPass(cmd);
             density.drawTonemap(cmd);
+            ui.render(cmd);
             ctx.endSwapchainPass(cmd);
         }
         else
@@ -260,6 +324,7 @@ int runViewer(const Image &target, const OptimizerConfig &cfg, const ViewerOptio
             ctx.beginSwapchainPass(cmd);
             renderer.draw(cmd, ctx.frameIndex(), lines, norm, viewProj, ink,
                           LineRenderer::Mode::AlphaBlend);
+            ui.render(cmd);
             ctx.endSwapchainPass(cmd);
         }
 
@@ -270,15 +335,26 @@ int runViewer(const Image &target, const OptimizerConfig &cfg, const ViewerOptio
         const double since = std::chrono::duration<double>(now - lastTitle).count();
         if (since >= 0.25)
         {
-            char title[320];
+            fps = (float)((double)framesSinceTitle / since);
+
+            // The angle the PICTURE resolves at, which since the fit follows the
+            // camera is no longer the same question as where the camera is standing.
+            char fit[48];
+            if (stats.yaw == 0.0f && stats.pitch == 0.0f)
+                std::snprintf(fit, sizeof(fit), "fit front");
+            else
+                std::snprintf(fit, sizeof(fit), "fit %+.0f/%+.0f deg",
+                              (double)stats.yaw * 57.2957795, (double)stats.pitch * 57.2957795);
+
+            char title[400];
             std::snprintf(title, sizeof(title),
                           "linear -- %ld iters | RMSE %.5f (%.0f%% of start) | accept %.1f%% | "
-                          "%.0f fps | %s | %s%s",
+                          "sigma %.2f | %d/%d segments | %.0f fps | %s | %s%s",
                           stats.iters, stats.rmse,
                           100.0 * stats.rmse / (stats.startRmse > 0.0 ? stats.startRmse : 1.0),
                           stats.iters > 0 ? 100.0 * (double)stats.accepted / (double)stats.iters : 0.0,
-                          (double)framesSinceTitle / since,
-                          camera.isFrontView() ? "front" : "orbited",
+                          (double)stats.sigma, stats.activeLines, stats.totalLines,
+                          (double)fps, fit,
                           densityMode ? "density" : "alpha",
                           stats.finished ? " | finished" : (runner.paused() ? " | paused" : ""));
             glfwSetWindowTitle(ctx.window(), title);
@@ -293,6 +369,7 @@ int runViewer(const Image &target, const OptimizerConfig &cfg, const ViewerOptio
     out = runner.finish();
 
     vkDeviceWaitIdle(ctx.device());
+    ui.shutdown(ctx.device());
     renderer.shutdown(ctx.device());
     density.shutdown(ctx.device());
     ctx.shutdown();

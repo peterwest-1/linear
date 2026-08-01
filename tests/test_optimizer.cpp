@@ -116,9 +116,11 @@ TEST(Optimizer, DifferentSeedGivesDifferentRun)
     EXPECT_NE(a.error(), b.error());
 }
 
-// z carries no fitness signal, so it must survive every mutation untouched -- both
-// because re-rolling it would waste RNG draws and because the viewer would flicker.
-TEST(Optimizer, MutationPreservesZ)
+// Under the front view z carries no fitness signal, so it must survive every mutation
+// untouched -- both because re-rolling it would waste RNG draws and because the viewer
+// would flicker. Once the fit is re-aimed off the front that stops being true and z
+// becomes a coordinate like any other; tests/test_refit.cpp covers the other side.
+TEST(Optimizer, MutationPreservesZUnderTheFrontView)
 {
     Optimizer opt(discTarget(), smallConfig());
 

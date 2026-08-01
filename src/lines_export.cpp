@@ -17,6 +17,13 @@ bool saveLines(const char *path, const std::vector<Line> &lines, int w, int h)
 
     for (const Line &line : lines)
     {
+        // Retired segments are not in the picture, so they are not in the file either
+        // -- it describes what was drawn. The count is therefore an upper bound rather
+        // than a guarantee; anything reading this back should take the line count from
+        // the file rather than from the run's --lines.
+        if (!line.active)
+            continue;
+
         // %.6g rather than %f: these are normalised to [-1,1], so six significant
         // figures is well past float precision and keeps the file readable.
         if (std::fprintf(f, "%.6g %.6g %.6g %.6g %.6g %.6g\n",

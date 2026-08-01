@@ -16,6 +16,11 @@ struct ViewerOptions
     // accumulation. Both are always available at runtime via the B key; this just
     // picks the starting mode, which makes the two comparable from a script.
     bool startAlphaBlend = false;
+
+    // Start with the fit pinned to the front, so orbiting only moves the camera and
+    // the picture stays where it was -- the original behaviour, and still the way to
+    // see the cloud scramble as you turn it. The panel toggles this at runtime.
+    bool noRefit = false;
 };
 
 // Opens a window and runs the optimiser on a worker thread, drawing the line set

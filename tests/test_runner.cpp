@@ -176,13 +176,20 @@ TEST(Runner, StopMidRunJoinsCleanly)
 {
     Runner runner(discTarget(), smallConfig(), 100000000L); // far more than it will finish
     runner.start();
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+
+    // Poll rather than sleeping a fixed 20ms. The worker only checks the clock every
+    // 256 trials, so under a sanitizer -- where a trial costs an order of magnitude
+    // more -- a short fixed sleep can elapse before the first publish and leave
+    // stats.iters at zero. That is instrumentation overhead, not a stalled worker.
+    for (int i = 0; i < 400 && runner.stats().iters == 0; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+
+    const RunStats stats = runner.stats();
+    EXPECT_GT(stats.iters, 0) << "the worker never published any progress";
 
     runner.requestStop();
     // The destructor joins. If requestStop were not observed this would hang, which
     // ctest surfaces as a timeout rather than a failure -- still a failure.
-    const RunStats stats = runner.stats();
-    EXPECT_GT(stats.iters, 0);
 }
 
 TEST(Runner, DestructingWithoutStartingIsSafe)

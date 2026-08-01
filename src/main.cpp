@@ -24,6 +24,7 @@ namespace
         bool view = false;
         int gpu = -1;
         bool alphaBlend = false;
+        bool noRefit = false;
     };
 
     void usage()
@@ -34,12 +35,16 @@ namespace
                      "  --lines N     segment count      (default 4000)\n"
                      "  --iters N     trial count        (default 1000000)\n"
                      "  --ink F       density per stroke (default 0.10)\n"
+                     "  --sigma F     mutation step size    (default 16)\n"
+                     "  --white F     fit values >= F as paper white (default 0.95; 1 = off)\n"
+                     "  --adapt       adapt sigma by the 1/5th rule (converges worse)\n"
                      "  --seed N      RNG seed           (default 12345)\n"
                      "  --out PREFIX  output prefix      (default \"result\")\n"
                      "  --reference   use the naive evaluator (for validation)\n"
                      "  --view        watch it converge in a window, and orbit it\n"
                      "  --gpu N       pick a specific device (default: automatic)\n"
-                     "  --alpha-blend start the viewer on the 8-bit blend path (B toggles)\n");
+                     "  --alpha-blend start the viewer on the 8-bit blend path (B toggles)\n"
+                     "  --no-refit    orbit without re-aiming the fit at the new angle\n");
     }
 
     // Returns false on anything malformed -- a mistyped flag silently falling back to
@@ -80,6 +85,18 @@ namespace
                 continue;
             }
 
+            if (std::strcmp(a, "--no-refit") == 0)
+            {
+                opt.noRefit = true;
+                continue;
+            }
+
+            if (std::strcmp(a, "--adapt") == 0)
+            {
+                opt.cfg.adaptSigma = true;
+                continue;
+            }
+
             if (i + 1 >= argc)
             {
                 std::fprintf(stderr, "%s needs a value\n", a);
@@ -99,6 +116,10 @@ namespace
                 opt.out = v;
             else if (std::strcmp(a, "--gpu") == 0)
                 opt.gpu = std::atoi(v);
+            else if (std::strcmp(a, "--sigma") == 0)
+                opt.cfg.sigma = (float)std::atof(v);
+            else if (std::strcmp(a, "--white") == 0)
+                opt.cfg.white = (float)std::atof(v);
             else
             {
                 std::fprintf(stderr, "unknown option '%s'\n", a);
@@ -168,6 +189,7 @@ int main(int argc, char **argv)
         vo.outPrefix = opt.out;
         vo.gpuIndex = opt.gpu;
         vo.startAlphaBlend = opt.alphaBlend;
+        vo.noRefit = opt.noRefit;
 
         Runner::FinalState final;
         const int rc = runViewer(target, opt.cfg, vo, final);
@@ -194,20 +216,34 @@ int main(int argc, char **argv)
         const long report = opt.reference ? 200 : 50000;
         long accepted = 0;
 
+        const std::string progressPath = opt.out + "_progress.png";
+
         for (long i = 1; i <= opt.iters; ++i)
         {
             if (opt.reference ? opt_.stepReference() : opt_.step())
                 ++accepted;
 
+            // Thousands of add/subtract cycles accrete float rounding into the
+            // running total. Rebuilding it from scratch periodically is cheap next to
+            // the trials in between, and is the only thing keeping error() honest
+            // over a long run. The reference path recomputes every trial anyway.
+            if (!opt.reference && i % Optimizer::kResyncInterval == 0)
+                opt_.resync();
+
             if (i % report == 0 || i == opt.iters)
             {
                 const double secs = std::chrono::duration<double>(clock::now() - begin).count();
                 const double r = opt_.rmse();
-                std::printf("  %9ld  RMSE %.5f  (%5.1f%% of start)  accept %4.1f%%  %8.0f trials/s\n",
+                std::printf("  %9ld  RMSE %.5f  (%5.1f%% of start)  accept %4.1f%%  "
+                            "sigma %6.2f  %8.0f trials/s\n",
                             i, r, 100.0 * r / (startRmse > 0.0 ? startRmse : 1.0),
-                            100.0 * (double)accepted / (double)i,
+                            100.0 * (double)accepted / (double)i, (double)opt_.sigma(),
                             secs > 0.0 ? (double)i / secs : 0.0);
                 std::fflush(stdout);
+
+                // Overwritten each time, so a long run can be watched from a file
+                // manager or an image viewer that reloads.
+                savePNG(progressPath.c_str(), opt_.render());
             }
         }
 

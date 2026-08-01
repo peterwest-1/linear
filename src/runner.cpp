@@ -23,7 +23,8 @@ namespace
 Runner::Runner(const Image &target, const OptimizerConfig &cfg, long iters)
     : target_(target),
       opt_(target_, cfg),
-      totalIters_(iters < 0 ? 0 : iters)
+      totalIters_(iters < 0 ? 0 : iters),
+      budget_(totalIters_)
 {
     // Publish the initial random cloud before the worker exists, so a renderer has
     // something coherent to draw on its very first frame instead of an empty buffer.
@@ -49,6 +50,55 @@ void Runner::requestStop() { stop_.store(true, std::memory_order_relaxed); }
 
 void Runner::setPaused(bool paused) { paused_.store(paused, std::memory_order_relaxed); }
 
+void Runner::setSigma(float sigma)
+{
+    std::lock_guard<std::mutex> lock(controlM_);
+    pending_.sigma = true;
+    pending_.sigmaValue = sigma;
+    controlsPending_.store(true, std::memory_order_relaxed);
+}
+
+void Runner::setInk(float ink)
+{
+    std::lock_guard<std::mutex> lock(controlM_);
+    pending_.ink = true;
+    pending_.inkValue = ink;
+    controlsPending_.store(true, std::memory_order_relaxed);
+}
+
+void Runner::setView(float yaw, float pitch)
+{
+    std::lock_guard<std::mutex> lock(controlM_);
+    pending_.view = true;
+    pending_.yaw = yaw;
+    pending_.pitch = pitch;
+    controlsPending_.store(true, std::memory_order_relaxed);
+}
+
+void Runner::applyControls()
+{
+    PendingControls p;
+    {
+        std::lock_guard<std::mutex> lock(controlM_);
+        p = pending_;
+        pending_ = PendingControls{};
+        // Cleared under the lock, so a request that lands between the copy and the
+        // clear cannot be dropped -- it would have to wait for the mutex first, and
+        // will then set the flag again.
+        controlsPending_.store(false, std::memory_order_relaxed);
+    }
+
+    if (p.sigma)
+        opt_.setSigma(p.sigmaValue);
+    if (p.ink)
+        opt_.setInk(p.inkValue);
+    // Only a real change earns more trials -- re-sending the angle the fit already
+    // holds must not top the budget up, or a finished run could be kept alive
+    // indefinitely by a UI that posts every frame.
+    if (p.view && opt_.setView(p.yaw, p.pitch))
+        grantRefitBudget();
+}
+
 void Runner::publish(bool finished)
 {
     // The copy happens OUTSIDE the lock. This is the expensive part -- roughly 96KB
@@ -61,6 +111,12 @@ void Runner::publish(bool finished)
     s.accepted = accepted_;
     s.rmse = opt_.rmse();
     s.startRmse = Optimizer::rmseOf(opt_.startError(), opt_.width(), opt_.height());
+    s.sigma = opt_.sigma();
+    s.ink = opt_.inkPerStroke();
+    s.activeLines = opt_.activeLines();
+    s.totalLines = (int)opt_.lines().size();
+    s.yaw = opt_.view().yaw;
+    s.pitch = opt_.view().pitch;
     s.finished = finished;
 
     std::lock_guard<std::mutex> lock(m_);
@@ -107,18 +163,34 @@ void Runner::workerLoop()
     auto lastPublish = clock::now();
     long sinceClockCheck = 0;
 
-    while (iters_ < totalIters_ && !stop_.load(std::memory_order_relaxed))
+    // Runs until stopped rather than until the trials are spent. Exhausting the budget
+    // used to end the thread, which was fine when the finished cloud was only there to
+    // be looked at -- but re-aiming the fit is something you do AFTER watching it
+    // converge, and a dead worker would take the request and never act on it. Idling
+    // here costs a 5ms sleep and keeps the run controllable for as long as the window
+    // is open.
+    while (!stop_.load(std::memory_order_relaxed))
     {
-        if (paused_.load(std::memory_order_relaxed))
+        // Controls are honoured whatever the run is doing -- paused, converging or
+        // long finished -- and published straight away rather than waiting out an
+        // interval, so the window never sits on a picture the settings disagree with.
+        if (controlsPending_.load(std::memory_order_relaxed))
         {
-            // Sleeping rather than spinning: a paused run should not keep a core hot
-            // while the user is orbiting the camera looking at the frozen state.
+            applyControls();
+            publish(iters_ >= totalIters_);
+            lastPublish = clock::now();
+        }
+
+        if (paused_.load(std::memory_order_relaxed) || iters_ >= totalIters_)
+        {
+            // Sleeping rather than spinning: a paused or finished run should not keep
+            // a core hot while the user is orbiting the camera looking at it.
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
 
             const auto now = clock::now();
             if (now - lastPublish >= kPausedPublishInterval)
             {
-                publish(false);
+                publish(iters_ >= totalIters_);
                 lastPublish = now;
             }
             continue;
@@ -127,6 +199,11 @@ void Runner::workerLoop()
         if (opt_.step())
             ++accepted_;
         ++iters_;
+
+        // Same drift correction the headless loop applies. Kept in the drivers rather
+        // than inside step() -- see the note on Optimizer::kResyncInterval.
+        if (iters_ % Optimizer::kResyncInterval == 0)
+            opt_.resync();
 
         if (++sinceClockCheck >= kClockCheckStride)
         {
@@ -143,4 +220,16 @@ void Runner::workerLoop()
     // Always publish the final state, whether the run completed or was cut short --
     // otherwise the last few thousand accepted trials would never reach the screen.
     publish(true);
+}
+
+void Runner::grantRefitBudget()
+{
+    // A refit needs trials to act on. Asking for one after the budget is spent -- the
+    // usual case, since watching it converge is what prompts the orbit -- would
+    // otherwise scramble the picture into an angle it then had no way to resolve at.
+    // Granting the same budget the run started with is the honest reading of "fit this
+    // one too", and the iteration counter keeps climbing so it stays obvious that more
+    // work was done.
+    if (iters_ >= totalIters_)
+        totalIters_ = iters_ + budget_;
 }

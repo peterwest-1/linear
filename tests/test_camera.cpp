@@ -2,6 +2,7 @@
 
 #include "camera.h"
 #include "transform.h"
+#include "view.h"
 
 // The projection chain has TWO y flips in it -- NormalizeTransform negates image y
 // because image rows grow downward, and the projection negates again because Vulkan
@@ -247,4 +248,98 @@ TEST(Camera, ZoomIsClampedAndMultiplicative)
     for (int i = 0; i < 1000; ++i)
         cam.zoomBy(-1.0f);
     EXPECT_LE(cam.zoom, 8.0f);
+}
+
+// ---------------------------------------------------------------------------
+// The camera and the optimiser's copy of it
+//
+// ViewProjection (src/view.h) is what the optimiser fits through when the viewer
+// re-aims it at an orbit. It reimplements this camera's rotation in pixel space,
+// with no glm and no Vulkan, because the optimiser links neither -- so nothing but
+// a test stops the two drifting apart. And drift would not look like a bug: the run
+// would converge just as well to a picture that resolves at an angle nobody is
+// standing at, with the front view showing a scramble either way.
+//
+// The property below is the one that matters. Project a 3D endpoint through the
+// orbited camera, and project the same endpoint through ViewProjection and then look
+// at THAT flat point head-on. Both must land on the same pixel of the window.
+// ---------------------------------------------------------------------------
+
+namespace
+{
+    // The flat image point ViewProjection reduces an endpoint to, seen by the same
+    // camera with its rotation removed -- which is what the front view is.
+    glm::vec3 projectThroughFit(const OrbitCamera &cam, float aspect,
+                                const NormalizeTransform &norm, const ViewProjection &fit,
+                                float ix, float iy, float iz)
+    {
+        float px = 0.0f, py = 0.0f;
+        fit.project(ix, iy, iz, px, py);
+
+        OrbitCamera flat = cam;
+        flat.yaw = 0.0f;
+        flat.pitch = 0.0f;
+        return project(flat, aspect, norm, px, py, 0.0f);
+    }
+}
+
+TEST(Camera, FitProjectionAgreesWithTheCameraItMirrors)
+{
+    const NormalizeTransform norm = NormalizeTransform::forImage(320, 240);
+    const float aspect = 16.0f / 9.0f;
+
+    ViewProjection fit = ViewProjection::forImage(320, 240);
+
+    const float angles[] = {-1.3f, -0.6f, 0.0f, 0.35f, 1.1f};
+    const float points[][3] = {
+        {0.0f, 0.0f, 0.0f},      {319.0f, 239.0f, 0.0f}, {160.0f, 120.0f, 0.0f},
+        {40.0f, 200.0f, -110.0f}, {280.0f, 30.0f, 95.0f}, {12.0f, 12.0f, 160.0f},
+    };
+
+    for (float yaw : angles)
+        for (float pitch : angles)
+        {
+            OrbitCamera cam = cameraFor(norm);
+            cam.yaw = yaw;
+            cam.pitch = pitch;
+
+            fit.yaw = yaw;
+            fit.pitch = pitch;
+
+            for (const auto &p : points)
+            {
+                const glm::vec3 direct = project(cam, aspect, norm, p[0], p[1], p[2]);
+                const glm::vec3 viaFit = projectThroughFit(cam, aspect, norm, fit, p[0], p[1], p[2]);
+
+                EXPECT_NEAR(direct.x, viaFit.x, 1e-4f)
+                    << "yaw " << yaw << " pitch " << pitch << " point " << p[0] << "," << p[1]
+                    << "," << p[2];
+                EXPECT_NEAR(direct.y, viaFit.y, 1e-4f)
+                    << "yaw " << yaw << " pitch " << pitch << " point " << p[0] << "," << p[1]
+                    << "," << p[2];
+            }
+        }
+}
+
+// Zoom and pan are framing, not orientation -- which is why the viewer refits on an
+// orbit drag and not on a scroll. That only holds if they leave the agreement alone.
+TEST(Camera, FramingDoesNotDisturbTheFitAgreement)
+{
+    const NormalizeTransform norm = NormalizeTransform::forImage(256, 256);
+    const float aspect = 4.0f / 3.0f;
+
+    OrbitCamera cam = cameraFor(norm);
+    cam.yaw = 0.7f;
+    cam.pitch = -0.4f;
+    cam.zoom = 0.6f;
+    cam.pan = glm::vec2(0.15f, -0.2f);
+
+    ViewProjection fit = ViewProjection::forImage(256, 256);
+    fit.yaw = cam.yaw;
+    fit.pitch = cam.pitch;
+
+    const glm::vec3 direct = project(cam, aspect, norm, 200.0f, 60.0f, -80.0f);
+    const glm::vec3 viaFit = projectThroughFit(cam, aspect, norm, fit, 200.0f, 60.0f, -80.0f);
+    EXPECT_NEAR(direct.x, viaFit.x, 1e-4f);
+    EXPECT_NEAR(direct.y, viaFit.y, 1e-4f);
 }

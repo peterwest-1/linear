@@ -285,15 +285,27 @@ void LineRenderer::draw(VkCommandBuffer cmd, uint32_t frameIndex, const std::vec
 
     const size_t count = std::min(lines.size(), (size_t)maxLines_);
 
+    // Retired segments are compacted out rather than collapsed to a degenerate point:
+    // a zero-length line still rasterises a pixel, and a few hundred of those would be
+    // a scattering of stray dots exactly where the retirement was supposed to have
+    // cleared them. `drawn` is what reaches the buffer, so the vertex count follows it
+    // and not the array size.
+    size_t drawn = 0;
     for (size_t i = 0; i < count; ++i)
     {
         const Line &l = lines[i];
-        scratch_[i * 2 + 0] = glm::vec3(norm.x(l.x0), norm.y(l.y0), norm.z(l.z0));
-        scratch_[i * 2 + 1] = glm::vec3(norm.x(l.x1), norm.y(l.y1), norm.z(l.z1));
+        if (!l.active)
+            continue;
+        scratch_[drawn * 2 + 0] = glm::vec3(norm.x(l.x0), norm.y(l.y0), norm.z(l.z0));
+        scratch_[drawn * 2 + 1] = glm::vec3(norm.x(l.x1), norm.y(l.y1), norm.z(l.z1));
+        ++drawn;
     }
 
+    if (drawn == 0)
+        return;
+
     FrameBuffer &fb = buffers_[frameIndex % buffers_.size()];
-    std::memcpy(fb.mapped, scratch_.data(), count * 2 * sizeof(glm::vec3));
+    std::memcpy(fb.mapped, scratch_.data(), drawn * 2 * sizeof(glm::vec3));
 
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
 
@@ -307,7 +319,7 @@ void LineRenderer::draw(VkCommandBuffer cmd, uint32_t frameIndex, const std::vec
     vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                        0, sizeof(push), &push);
 
-    vkCmdDraw(cmd, (uint32_t)(count * 2), 1, 0, 0);
+    vkCmdDraw(cmd, (uint32_t)(drawn * 2), 1, 0, 0);
 }
 
 void LineRenderer::shutdown(VkDevice device)

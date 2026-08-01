@@ -89,7 +89,33 @@ if(LINEAR_BUILD_VIEWER)
   # pre-3.5 cmake_minimum_required that older revisions of both still carry.
   FetchContent_Declare(glfw URL https://github.com/glfw/glfw/archive/refs/tags/3.4.zip)
   FetchContent_Declare(glm  URL https://github.com/g-truc/glm/archive/refs/tags/1.0.1.zip)
-  FetchContent_MakeAvailable(glfw glm)
+
+  # Dear ImGui ships no CMakeLists of its own -- the documented way to use it is to
+  # compile the handful of sources into your own target, which is what happens below.
+  # MakeAvailable therefore only downloads it; there is no add_subdirectory to do.
+  #
+  # Pinned to 1.91.9b rather than the 1.92 line: 1.92 reworked the font atlas to be
+  # dynamic and added fields to ImGui_ImplVulkan_InitInfo, and there is nothing in it
+  # this viewer wants.
+  FetchContent_Declare(imgui URL https://github.com/ocornut/imgui/archive/refs/tags/v1.91.9b.zip)
+  FetchContent_MakeAvailable(glfw glm imgui)
+
+  add_library(imgui STATIC
+    "${imgui_SOURCE_DIR}/imgui.cpp"
+    "${imgui_SOURCE_DIR}/imgui_draw.cpp"
+    "${imgui_SOURCE_DIR}/imgui_tables.cpp"
+    "${imgui_SOURCE_DIR}/imgui_widgets.cpp"
+    "${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp"
+    "${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp"
+  )
+  target_include_directories(imgui SYSTEM PUBLIC
+    "${imgui_SOURCE_DIR}" "${imgui_SOURCE_DIR}/backends")
+  target_link_libraries(imgui PUBLIC glfw Vulkan::Vulkan)
+
+  # Third-party, and it does not build clean under this project's warning level.
+  if(NOT MSVC)
+    target_compile_options(imgui PRIVATE -w)
+  endif()
 
   # glslc's -mfmt=c emits a bare C initialiser list, braces included, so embedding
   # SPIR-V needs no generator tool of our own:
@@ -123,11 +149,12 @@ if(LINEAR_BUILD_VIEWER)
     src/viewer/vk_context.cpp
     src/viewer/line_renderer.cpp
     src/viewer/density_target.cpp
+    src/viewer/ui_panel.cpp
     src/viewer/viewer.cpp
   )
   add_dependencies(linear_viewer linear_shaders)
   target_include_directories(linear_viewer PUBLIC src/viewer PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
-  target_link_libraries(linear_viewer PUBLIC linear_core glfw glm::glm Vulkan::Vulkan)
+  target_link_libraries(linear_viewer PUBLIC linear_core glfw glm::glm Vulkan::Vulkan PRIVATE imgui)
   target_compile_definitions(linear_viewer PUBLIC
     LINEAR_HAVE_VIEWER=1
     GLFW_INCLUDE_VULKAN
@@ -155,6 +182,10 @@ set(LINEAR_TEST_SOURCES
   tests/test_raster.cpp
   tests/test_optimizer.cpp
   tests/test_equivalence.cpp
+  tests/test_adaptive.cpp
+  tests/test_cull.cpp
+  tests/test_refit.cpp
+  tests/test_view.cpp
   tests/test_transform.cpp
   tests/test_lines_export.cpp
   tests/test_runner.cpp
@@ -182,4 +213,9 @@ target_compile_definitions(linear_tests PRIVATE
   LINEAR_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets"
   LINEAR_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}"
 )
-gtest_discover_tests(linear_tests)
+# PRE_TEST rather than the default POST_BUILD: discovery runs the test binary to
+# enumerate cases, and doing that at build time breaks sanitizer builds -- a
+# ThreadSanitizer binary needs ASLR disabled to start at all, and its startup blows
+# past the discovery timeout, after which CMake deletes the executable it just linked.
+# Deferring discovery to test time keeps `-fsanitize=thread` builds usable.
+gtest_discover_tests(linear_tests DISCOVERY_MODE PRE_TEST)

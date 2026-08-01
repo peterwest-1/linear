@@ -72,6 +72,13 @@ public:
     VkPhysicalDevice physicalDevice() const { return physical_; }
     VkRenderPass renderPass() const { return renderPass_; }
     VkExtent2D extent() const { return extent_; }
+
+    // For a UI toolkit that wants to record into the swapchain pass and needs the
+    // handles to build its own pipeline and upload its own textures.
+    VkInstance instance() const { return instance_; }
+    VkQueue graphicsQueue() const { return graphicsQueue_; }
+    uint32_t graphicsFamily() const { return graphicsFamily_; }
+    uint32_t imageCount() const { return (uint32_t)images_.size(); }
     uint32_t frameIndex() const { return frame_; }
     const char *deviceName() const { return deviceName_.c_str(); }
 
