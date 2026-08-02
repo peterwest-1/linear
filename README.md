@@ -14,8 +14,9 @@ picture reassembles itself to resolve from where you are now standing.
 
 <img src="assets/example.png" width="380" alt="a bear drawn in line segments">
 
-*`assets/bear.png` at the defaults, 3M trials — 2,600 segments, final RMSE 18.8% of the
-starting scatter. Reproduce it with `./build/linear assets/bear.png --iters 3000000`.*
+*`assets/bear.png` at the defaults, 3M trials — 3,859 of the 4,000 segments still
+earning their ink, final RMSE 18.8% of the starting scatter. Reproduce it with
+`./build/linear assets/bear.png --iters 3000000`.*
 
 ## Build
 
