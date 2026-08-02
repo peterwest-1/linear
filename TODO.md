@@ -1,3 +1,10 @@
+# TODOs 
+
+## Ready
+
+- [ ] Documentation about implementation and algorithms etc
+
+## Completed
 - [x] Make it move to the new orbited area
       Let go of an orbit drag and the optimiser re-aims the fit at that angle;
       the cloud rearranges until the picture resolves from there. Toggle in the
@@ -11,5 +18,6 @@
 - [x] Lines have aliasing, can this be fixed?
 - [x] We want to have an option so it looks like the lines are moved by a gravitational force.
       I think this will be a bit more aesthetic (discuss this, if it will even make it look better)
-- [ ] Documentation about implementation and algorithms etc
+
+### Things to _consider_ much later
 - [ ] live video support (later)
