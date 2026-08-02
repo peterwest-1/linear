@@ -2,9 +2,12 @@
 
 ## Ready
 
-- [ ] Documentation about implementation and algorithms etc
-
 ## Completed
+- [x] Documentation about implementation and algorithms etc
+      README.md for orientation, build, flags and output format; docs/ALGORITHM.md
+      for the ink model, the (1+1) loop, the incremental evaluator, the third
+      dimension, both render paths, the threading, and the things that were
+      measured and rejected.
 - [x] Make it move to the new orbited area
       Let go of an orbit drag and the optimiser re-aims the fit at that angle;
       the cloud rearranges until the picture resolves from there. Toggle in the

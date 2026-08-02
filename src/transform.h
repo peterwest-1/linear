@@ -5,7 +5,7 @@
 // Image space -> normalised model space.
 //
 // The optimiser works in pixel coordinates: x in [0, w-1], y in [0, h-1] growing
-// DOWNWARD, and z spread over +/- max(w,h)/2 (see Optimizer::randomZ). The viewer
+// DOWNWARD, and z spread over +/- min(w,h)/2 (see Optimizer::zLimit). The viewer
 // wants a cube centred on the origin with y growing upward, which is what every
 // projection matrix downstream assumes.
 //
