@@ -9,6 +9,7 @@
 #include "line_renderer.h"
 #include "lines_export.h"
 #include "motion_smoother.h"
+#include "palette.h"
 #include "runner.h"
 #include "transform.h"
 #include "ui_panel.h"
@@ -253,6 +254,7 @@ int runViewer(const Image &target, const OptimizerConfig &cfg, const ViewerOptio
     UiPanel::Settings settings;
     settings.refitOnOrbit = !opt.noRefit;
     settings.motionTau = opt.motionTau;
+    settings.paperTint = opt.paperTint;
 
     MotionSmoother smoother;
     // A quarter of the long side. Comfortably above the sigma-scale steps an ordinary
@@ -341,24 +343,31 @@ int runViewer(const Image &target, const OptimizerConfig &cfg, const ViewerOptio
         const float ink =
             cfg.ink * camera.magnification(ctx.aspect(), (int)ctx.extent().height, norm.scale);
 
+        const float tint = settings.paperTint;
+
         if (densityMode)
         {
             // Pass 1: accumulate optical density into the float attachment.
             density.beginPass(cmd, ctx.extent());
-            renderer.draw(cmd, ctx.frameIndex(), display, norm, viewProj, ink,
+            renderer.draw(cmd, ctx.frameIndex(), display, norm, viewProj, ink, tint,
                           LineRenderer::Mode::Density);
             density.endPass(cmd);
 
-            // Pass 2: resolve it with exp(-density), which is shade() verbatim.
+            // Pass 2: resolve it with exp(-density), which is shade() verbatim, and
+            // only then map the result onto the palette. The clear colour underneath
+            // never shows, since the tonemap triangle covers every pixel.
             ctx.beginSwapchainPass(cmd);
-            density.drawTonemap(cmd);
+            density.drawTonemap(cmd, tint);
             ui.render(cmd);
             ctx.endSwapchainPass(cmd);
         }
         else
         {
-            ctx.beginSwapchainPass(cmd);
-            renderer.draw(cmd, ctx.frameIndex(), display, norm, viewProj, ink,
+            // Here the paper IS the clear colour, so it has to be tinted to match what
+            // the tonemap would have produced for bare paper.
+            ctx.beginSwapchainPass(cmd, palette::paperAt(0, tint), palette::paperAt(1, tint),
+                                   palette::paperAt(2, tint));
+            renderer.draw(cmd, ctx.frameIndex(), display, norm, viewProj, ink, tint,
                           LineRenderer::Mode::AlphaBlend);
             ui.render(cmd);
             ctx.endSwapchainPass(cmd);

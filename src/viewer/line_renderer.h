@@ -41,7 +41,8 @@ public:
 
     // Transforms `lines` into the current frame's mapped buffer and records the draw.
     void draw(VkCommandBuffer cmd, uint32_t frameIndex, const std::vector<Line> &lines,
-              const NormalizeTransform &norm, const glm::mat4 &viewProj, float ink, Mode mode);
+              const NormalizeTransform &norm, const glm::mat4 &viewProj, float ink, float tint,
+              Mode mode);
 
     // Blending a black source over white n times gives (1-alpha)^n; the CPU
     // rasteriser gives exp(-n*ink) via shade(). Those are the same curve exactly when

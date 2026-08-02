@@ -31,6 +31,7 @@ namespace
         // Viewer only, like speed and msaa: it eases the DRAWN positions, and a
         // headless run draws once at the end with nothing to ease from.
         float motionTau = 0.12f;
+        float paperTint = 1.0f;
     };
 
     void usage()
@@ -53,7 +54,8 @@ namespace
                      "  --no-refit    orbit without re-aiming the fit at the new angle\n"
                      "  --speed N     viewer trials/sec, 0 unlimited (default 5000)\n"
                      "  --msaa N      viewer multisampling, 1 to disable (default 8)\n"
-                     "  --motion F    viewer motion easing, seconds, 0 off (default 0.12)\n");
+                     "  --motion F    viewer motion easing, seconds, 0 off (default 0.12)\n"
+                     "  --paper F     viewer ink-on-paper tint, 0 greyscale (default 1)\n");
     }
 
     // Returns false on anything malformed -- a mistyped flag silently falling back to
@@ -135,6 +137,8 @@ namespace
                 opt.msaa = std::atoi(v);
             else if (std::strcmp(a, "--motion") == 0)
                 opt.motionTau = (float)std::atof(v);
+            else if (std::strcmp(a, "--paper") == 0)
+                opt.paperTint = (float)std::atof(v);
             else
             {
                 std::fprintf(stderr, "unknown option '%s'\n", a);
@@ -208,6 +212,7 @@ int main(int argc, char **argv)
         vo.speed = opt.speed < 0 ? 0 : opt.speed;
         vo.msaa = opt.msaa;
         vo.motionTau = opt.motionTau < 0.0f ? 0.0f : opt.motionTau;
+        vo.paperTint = opt.paperTint < 0.0f ? 0.0f : (opt.paperTint > 1.0f ? 1.0f : opt.paperTint);
 
         Runner::FinalState final;
         const int rc = runViewer(target, opt.cfg, vo, final);

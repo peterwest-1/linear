@@ -802,14 +802,16 @@ VkCommandBuffer VkContext::beginFrame()
     return cmd;
 }
 
-void VkContext::beginSwapchainPass(VkCommandBuffer cmd)
+void VkContext::beginSwapchainPass(VkCommandBuffer cmd, float pr, float pg, float pb)
 {
-    // White: the targets are ink on paper, and the ink shader draws black.
+    // The paper the alpha path draws onto, white by default. The density path covers
+    // every pixel with the tonemap triangle, so this only shows through there if that
+    // pass is skipped.
     // Indexed by attachment, so the resolve target needs an entry even though its
     // load op discards it.
     VkClearValue clear[2]{};
-    clear[0].color = {{1.0f, 1.0f, 1.0f, 1.0f}};
-    clear[1].color = {{1.0f, 1.0f, 1.0f, 1.0f}};
+    clear[0].color = {{pr, pg, pb, 1.0f}};
+    clear[1].color = {{pr, pg, pb, 1.0f}};
 
     VkRenderPassBeginInfo pass{};
     pass.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;

@@ -251,6 +251,12 @@ void UiPanel::build(Runner &runner, const RunStats &stats, Settings &settings, f
                           "Pair it with a low speed -- with every segment moving at "
                           "once the drift reads as blur.");
 
+    ImGui::SliderFloat("paper", &settings.paperTint, 0.0f, 1.0f,
+                       settings.paperTint <= 0.0f ? "greyscale" : "%.2f");
+    ImGui::SetItemTooltip("Warm ink on warm paper instead of black on white.\n"
+                          "Applied after exp(-density), so it cannot touch the fit -- "
+                          "but only at 0 does the window still match result.png.");
+
     ImGui::Separator();
 
     // --- where the picture resolves -------------------------------------------

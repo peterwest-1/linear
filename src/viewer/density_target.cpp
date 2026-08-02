@@ -221,10 +221,19 @@ bool DensityTarget::createPipeline(VkContext &ctx)
 {
     VkDevice device = ctx.device();
 
+    // One float: the paper tint. The density buffer itself carries no colour, so this
+    // is the only thing the resolve needs beyond the texture it samples.
+    VkPushConstantRange range{};
+    range.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    range.offset = 0;
+    range.size = sizeof(float);
+
     VkPipelineLayoutCreateInfo layoutInfo{};
     layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
     layoutInfo.setLayoutCount = 1;
     layoutInfo.pSetLayouts = &setLayout_;
+    layoutInfo.pushConstantRangeCount = 1;
+    layoutInfo.pPushConstantRanges = &range;
     if (vkCreatePipelineLayout(device, &layoutInfo, nullptr, &pipelineLayout_) != VK_SUCCESS)
         return false;
 
@@ -490,11 +499,13 @@ void DensityTarget::beginPass(VkCommandBuffer cmd, VkExtent2D extent)
 
 void DensityTarget::endPass(VkCommandBuffer cmd) { vkCmdEndRenderPass(cmd); }
 
-void DensityTarget::drawTonemap(VkCommandBuffer cmd)
+void DensityTarget::drawTonemap(VkCommandBuffer cmd, float tint)
 {
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout_, 0, 1, &set_,
                             0, nullptr);
+    vkCmdPushConstants(cmd, pipelineLayout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(tint),
+                       &tint);
     vkCmdDraw(cmd, 3, 1, 0, 0); // one oversized triangle covers the screen
 }
 

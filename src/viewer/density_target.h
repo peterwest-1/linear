@@ -63,7 +63,9 @@ public:
 
     // Draws the fullscreen triangle that applies exp(-density). Must be called
     // inside the swapchain render pass.
-    void drawTonemap(VkCommandBuffer cmd);
+    // `tint` blends the resolve from plain greyscale (0) to the ink-on-paper palette
+    // (1). See palette.h -- at 0 this is exactly shade() and nothing else.
+    void drawTonemap(VkCommandBuffer cmd, float tint);
 
     bool valid() const { return image_ != VK_NULL_HANDLE; }
 

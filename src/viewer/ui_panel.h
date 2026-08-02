@@ -39,6 +39,11 @@ public:
         // ink and sigma it is NOT posted to the Runner -- there is no thread to cross.
         // See MotionSmoother.
         float motionTau = 0.12f;
+
+        // Ink-on-paper palette strength, 0 to 1. 0 is plain greyscale, which is the
+        // only setting where the window still matches result.png pixel for pixel.
+        // Viewer-side like motionTau, and for the same reason. See palette.h.
+        float paperTint = 1.0f;
     };
 
     // Builds this frame's UI and posts any change straight to the runner. Call between

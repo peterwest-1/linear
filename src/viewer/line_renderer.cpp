@@ -23,6 +23,7 @@ namespace
         glm::mat4 viewProj;
         float alpha; // used by the alpha-blend pipeline
         float ink;   // used by the density pipeline
+        float tint;  // paper/ink palette strength, used by the alpha-blend pipeline
     };
 
     VkShaderModule createModule(VkDevice device, const uint32_t *code, size_t bytes)
@@ -195,7 +196,7 @@ bool LineRenderer::init(VkContext &ctx, int maxLines, VkRenderPass densityPass,
     VkPushConstantRange range{};
     range.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
     range.offset = 0;
-    range.size = sizeof(PushConstants); // 72 bytes, inside the 128 every device guarantees
+    range.size = sizeof(PushConstants); // 76 bytes, inside the 128 every device guarantees
 
     VkPipelineLayoutCreateInfo layoutInfo{};
     layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
@@ -282,7 +283,7 @@ bool LineRenderer::init(VkContext &ctx, int maxLines, VkRenderPass densityPass,
 
 void LineRenderer::draw(VkCommandBuffer cmd, uint32_t frameIndex, const std::vector<Line> &lines,
                         const NormalizeTransform &norm, const glm::mat4 &viewProj, float ink,
-                        Mode mode)
+                        float tint, Mode mode)
 {
     if (lines.empty() || buffers_.empty())
         return;
@@ -323,6 +324,7 @@ void LineRenderer::draw(VkCommandBuffer cmd, uint32_t frameIndex, const std::vec
     PushConstants push{};
     push.viewProj = viewProj;
     push.alpha = inkToAlpha(ink);
+    push.tint = tint;
     push.ink = ink;
     vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                        0, sizeof(push), &push);

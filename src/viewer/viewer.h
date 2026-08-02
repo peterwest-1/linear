@@ -56,6 +56,11 @@ struct ViewerOptions
     // few enough segments are moving at once to follow individually. Unpaced, with
     // everything in flight simultaneously, it reads as blur instead.
     float motionTau = 0.12f;
+
+    // Ink-on-paper palette strength, 0 to 1. On by default because it is the point of
+    // having it; 0 restores plain greyscale, which is the only setting where the
+    // window still matches result.png pixel for pixel. See palette.h.
+    float paperTint = 1.0f;
 };
 
 // Opens a window and runs the optimiser on a worker thread, drawing the line set

@@ -59,7 +59,9 @@ public:
     VkCommandBuffer beginFrame();
 
     // The swapchain pass, cleared to white. Sets a full-extent viewport and scissor.
-    void beginSwapchainPass(VkCommandBuffer cmd);
+    // Clears to the paper colour, white unless the caller tints it. See palette.h.
+    void beginSwapchainPass(VkCommandBuffer cmd, float pr = 1.0f, float pg = 1.0f,
+                            float pb = 1.0f);
     void endSwapchainPass(VkCommandBuffer cmd);
 
     void endFrame();
