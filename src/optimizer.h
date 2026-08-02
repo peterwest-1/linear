@@ -146,6 +146,31 @@ public:
 
 private:
     void randomEndpoints(Line &line);
+
+    // Half-depth of the box the cloud is allowed to occupy, in pixels.
+    //
+    // Half the SHORTER side, not the longer one. Under an orbit a point's z becomes
+    // part of its screen position -- at yaw 90 the projection is screen_x = cx + z --
+    // so a z box deeper than the canvas is half-width projects segments clean off the
+    // image. On a 387x516 target the old bound of half the longer side put the walls
+    // at +/-258 against a canvas half-width of 194, leaving a 64px strip down each
+    // side where a segment lands outside every pixel the error is summed over.
+    //
+    // That strip is not merely wasteful, it is a trap. traverseSegment early-outs on a
+    // bounding box that misses the canvas, so a segment out there deposits nothing the
+    // error can see; every move it then makes is a free tie, and ties are accepted. It
+    // cannot be pushed back in, and retirement never fires on it because retiring it
+    // does not lower the error either. Measured at yaw -266, it settled at about a
+    // tenth of the active segments and 60k pixels of line that the viewer draws and
+    // the fit is blind to -- the vertical curtains down both sides of the window.
+    //
+    // Bounding the box by the shorter side means the whole cloud projects inside the
+    // canvas at any yaw and pitch, so there is nowhere to hide: a surplus segment is
+    // now visibly surplus and the ordinary retirement rule clears it. Costs the fit
+    // nothing for the same reason the clamp itself does -- any picture reachable with
+    // a deeper z is reachable within the box.
+    float zLimit() const { return 0.5f * (float)(w_ < h_ ? w_ : h_); }
+
     float randomZ();
     // Gaussian step for a z coordinate, clamped to the depth the cloud started in.
     // Only ever called when the view gives z something to say about the error.

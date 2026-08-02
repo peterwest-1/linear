@@ -49,6 +49,27 @@ namespace
         for (int i = 0; i < trials; ++i)
             opt.step();
     }
+
+    // Deliberately NOT square. On a square target half the shorter side and half the
+    // longer side are the same number, so the depth box's bound cannot be got wrong in
+    // a way any test would notice -- which is exactly how the off-canvas curtains got
+    // in. Twice as tall as it is wide makes the two bounds differ by a factor of two.
+    Image tallTarget(int w = 48, int h = 96)
+    {
+        Image img;
+        img.w = w;
+        img.h = h;
+        img.px.resize((size_t)w * h);
+        const float cx = 0.5f * (float)(w - 1), cy = 0.5f * (float)(h - 1);
+        const float r = 0.30f * (float)w;
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x)
+            {
+                const float dx = (float)x - cx, dy = (float)y - cy;
+                img.px[(size_t)y * w + x] = (dx * dx + dy * dy < r * r) ? 0.1f : 0.9f;
+            }
+        return img;
+    }
 }
 
 TEST(Refit, StartsAimedAtTheFront)
@@ -158,6 +179,68 @@ TEST(Refit, DepthStaysWithinTheCloud)
         ASSERT_LE(std::fabs(l.z0), limit + 1e-3f) << "a segment wandered off in depth";
         ASSERT_LE(std::fabs(l.z1), limit + 1e-3f);
     }
+}
+
+// Half the SHORTER side, not the longer one. Under an orbit z becomes part of a
+// point's screen position, so a depth box deeper than the canvas is half-width puts
+// segments outside every pixel the error is summed over. Bounding by the longer side
+// would let z reach +/-48 here against a canvas half-width of 24.
+TEST(Refit, DepthIsBoundedByTheShorterSide)
+{
+    Optimizer opt(tallTarget(48, 96), config());
+    opt.setView(0.05f, 0.0f);
+    run(opt, 120000);
+
+    const float limit = 0.5f * 48.0f;
+    for (const Line &l : opt.lines())
+    {
+        ASSERT_LE(std::fabs(l.z0), limit + 1e-3f) << "depth box is wider than the canvas";
+        ASSERT_LE(std::fabs(l.z1), limit + 1e-3f);
+    }
+}
+
+// The reason the bound above matters, stated as the thing you actually see.
+//
+// traverseSegment early-outs on a bounding box that misses the canvas, so a segment
+// projecting off-image deposits nothing the error can see. Every move it then makes is
+// a free tie, and ties are accepted -- it cannot be pushed back in, and retirement
+// never fires on it because retiring it does not lower the error either. Give it
+// somewhere to hide and it stays there, drawn by the viewer as a curtain of segments
+// down the side of the window and invisible to the fit.
+// Sized deliberately. On a canvas small enough to be heavily over-provisioned with
+// segments the dead strip empties on its own and the bug hides: at 48x96 with 400
+// lines this measures 0% either way. At 120x240 with 1200 it separates cleanly --
+// 10.9% parked off-canvas under the old bound against 0.0% under this one.
+TEST(Refit, SegmentsDoNotAccumulateOffCanvas)
+{
+    const int w = 120, h = 240;
+    OptimizerConfig cfg = config();
+    cfg.lines = 1200;
+
+    Optimizer opt(tallTarget(w, h), cfg);
+    opt.setView(1.5707963f, 0.0f); // side-on, where z IS the horizontal screen axis
+    run(opt, 150000);
+
+    int active = 0, offCanvas = 0;
+    for (const Line &l : opt.lines())
+    {
+        if (!l.active)
+            continue;
+        ++active;
+
+        float ax, ay, bx, by;
+        opt.view().project(l.x0, l.y0, l.z0, ax, ay);
+        opt.view().project(l.x1, l.y1, l.z1, bx, by);
+
+        if (std::max(ax, bx) < 0.0f || std::min(ax, bx) > (float)(w - 1) ||
+            std::max(ay, by) < 0.0f || std::min(ay, by) > (float)(h - 1))
+            ++offCanvas;
+    }
+
+    ASSERT_GT(active, 0);
+    EXPECT_LT(100.0 * (double)offCanvas / (double)active, 3.0)
+        << offCanvas << " of " << active << " active segments are parked where the fit "
+        << "cannot see them";
 }
 
 // Both evaluators have to agree about the re-aimed view as well, or the incremental

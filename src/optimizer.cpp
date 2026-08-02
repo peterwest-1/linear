@@ -107,8 +107,11 @@ float Optimizer::randomZ()
     // front view the value is arbitrary -- an orthographic projection down z gives it
     // no effect on the rendered result at all. It only becomes a real coordinate once
     // the fit is aimed somewhere else.
-    const float extent = (float)(w_ > h_ ? w_ : h_);
-    std::uniform_real_distribution<float> z(-0.5f * extent, 0.5f * extent);
+    //
+    // Drawn over the same box nudgeZ clamps to, so a teleport or a revival cannot
+    // place a segment somewhere an ordinary step is forbidden to reach. See zLimit.
+    const float limit = zLimit();
+    std::uniform_real_distribution<float> z(-limit, limit);
     return z(rng_);
 }
 
@@ -123,7 +126,7 @@ float Optimizer::nudgeZ(float z)
     // clamp costs the fit nothing (any picture reachable with a deep z is reachable
     // within the box) and keeps the thing orbitable, which is the point of having a z
     // at all.
-    const float limit = 0.5f * (float)(w_ > h_ ? w_ : h_);
+    const float limit = zLimit();
     return std::clamp(z + gauss(rng_), -limit, limit);
 }
 
@@ -234,7 +237,7 @@ Mutation Optimizer::propose()
                 // One shared offset, so a translation stays a translation in all three
                 // axes rather than shearing the segment in depth.
                 const float dz = gauss(rng_);
-                const float limit = 0.5f * (float)(w_ > h_ ? w_ : h_);
+                const float limit = zLimit();
                 m.candidate.z0 = std::clamp(m.candidate.z0 + dz, -limit, limit);
                 m.candidate.z1 = std::clamp(m.candidate.z1 + dz, -limit, limit);
             }
