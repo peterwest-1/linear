@@ -30,8 +30,8 @@ namespace
         int msaa = 8;
         // Viewer only, like speed and msaa: it eases the DRAWN positions, and a
         // headless run draws once at the end with nothing to ease from.
-        float motionTau = 0.12f;
-        float paperTint = 1.0f;
+        float motionTau = 0.20f;
+        float paperTint = 0.8f;
     };
 
     void usage()
