@@ -19,6 +19,11 @@ namespace
     constexpr float kSpeedMax = 1000000.0f;
     constexpr float kSpeedMin = 100.0f;
 
+    // Top of the motion slider. Linear rather than logarithmic because the range is
+    // barely one decade wide and because 0 has to be a reachable stop -- it is the
+    // "draw the fit exactly as it is" setting, and a log slider cannot include it.
+    constexpr float kMotionTauMax = 0.60f;
+
     long speedToRunner(float slider)
     {
         return slider >= kSpeedMax ? 0 : (long)slider;
@@ -230,6 +235,21 @@ void UiPanel::build(Runner &runner, const RunStats &stats, Settings &settings, f
             ink_ = stats.ink;
         speed_ = speedFromRunner(stats.speed);
     }
+
+    ImGui::Separator();
+
+    // --- how it moves ---------------------------------------------------------
+    //
+    // Written straight into settings rather than posted to the Runner like the three
+    // above: this one never leaves the render thread. It changes where the segments are
+    // DRAWN, not where they are fitted, so the optimiser has no business knowing about
+    // it and there is no data race to keep at arm's length.
+    ImGui::SliderFloat("motion", &settings.motionTau, 0.0f, kMotionTauMax,
+                       settings.motionTau <= 0.0f ? "off" : "%.2f s");
+    ImGui::SetItemTooltip("Seconds of lag between where a segment is fitted and where "
+                          "it is drawn. Off draws the fit exactly.\n"
+                          "Pair it with a low speed -- with every segment moving at "
+                          "once the drift reads as blur.");
 
     ImGui::Separator();
 

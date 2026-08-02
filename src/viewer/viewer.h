@@ -40,6 +40,22 @@ struct ViewerOptions
     // Requested multisample count, clamped to what the device supports. 1 disables it
     // and restores the hard-edged rasterisation the viewer had before.
     int msaa = 8;
+
+    // Time constant, in seconds, for easing the drawn segments toward their fitted
+    // positions. 0 draws them exactly where the optimiser put them, which is what the
+    // viewer did before. See MotionSmoother.
+    //
+    // On by default because the effect is the point of having it and off-by-default
+    // would mean never seeing it without going looking; small because the useful range
+    // is bounded at both ends. Below about 0.05s there is not enough lag left to read
+    // as motion, and much above 0.2s the display falls far enough behind that what you
+    // are watching stops being a fair picture of the fit -- at which point the RMSE in
+    // the panel and the image on screen are describing different things.
+    //
+    // Worth knowing that it is coupled to `speed`: the lag only reads as drift while
+    // few enough segments are moving at once to follow individually. Unpaced, with
+    // everything in flight simultaneously, it reads as blur instead.
+    float motionTau = 0.12f;
 };
 
 // Opens a window and runs the optimiser on a worker thread, drawing the line set

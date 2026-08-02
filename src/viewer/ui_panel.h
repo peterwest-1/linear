@@ -33,6 +33,12 @@ public:
         // original behaviour -- orbit purely to inspect the cloud, with the picture
         // still resolving from the front.
         bool refitOnOrbit = true;
+
+        // Seconds of lag between where a segment is fitted and where it is drawn.
+        // 0 is off. Owned by the viewer and applied on the render thread, so unlike
+        // ink and sigma it is NOT posted to the Runner -- there is no thread to cross.
+        // See MotionSmoother.
+        float motionTau = 0.12f;
     };
 
     // Builds this frame's UI and posts any change straight to the runner. Call between

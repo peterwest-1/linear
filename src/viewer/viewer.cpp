@@ -8,6 +8,7 @@
 #include "image_io.h"
 #include "line_renderer.h"
 #include "lines_export.h"
+#include "motion_smoother.h"
 #include "runner.h"
 #include "transform.h"
 #include "ui_panel.h"
@@ -251,6 +252,13 @@ int runViewer(const Image &target, const OptimizerConfig &cfg, const ViewerOptio
     UiPanel ui;
     UiPanel::Settings settings;
     settings.refitOnOrbit = !opt.noRefit;
+    settings.motionTau = opt.motionTau;
+
+    MotionSmoother smoother;
+    // A quarter of the long side. Comfortably above the sigma-scale steps an ordinary
+    // nudge produces and comfortably below the half-canvas a teleport averages, so the
+    // two sort themselves without the threshold needing to be tuned per image.
+    smoother.setSnapDistance(0.25f * (float)(target.w > target.h ? target.w : target.h));
 
     WindowState state;
     state.ctx = &ctx;
@@ -284,14 +292,33 @@ int runViewer(const Image &target, const OptimizerConfig &cfg, const ViewerOptio
 
     std::vector<Line> lines;
     RunStats stats;
+    auto lastFrame = clock::now();
 
     while (!ctx.shouldClose())
     {
         glfwPollEvents();
 
+        // Taken at the top, before any of the early-outs below, so a skipped frame
+        // still hands its elapsed time to the smoother rather than banking it into one
+        // oversized step on the next frame that does draw.
+        const auto frameNow = clock::now();
+        const float dt = std::chrono::duration<float>(frameNow - lastFrame).count();
+        lastFrame = frameNow;
+
         // Keeps the last snapshot when nothing new has been published, so the frame
         // still draws rather than flickering to nothing.
         runner.snapshot(lines, stats);
+
+        // Where the segments are DRAWN, which past this point is no longer the same
+        // question as where they are fitted. Advanced every frame, published or not:
+        // between publishes the target holds still and the lag keeps closing on it,
+        // which is what carries the motion at frame rates above the publish rate.
+        //
+        // `lines` stays the fitted truth and is what the save path and the stats
+        // readout continue to use -- nothing downstream of here is fed the eased copy
+        // except the renderer.
+        smoother.setTau(settings.motionTau);
+        const std::vector<Line> &display = smoother.advance(lines, dt);
 
         VkCommandBuffer cmd = ctx.beginFrame();
         if (cmd == VK_NULL_HANDLE)
@@ -318,7 +345,7 @@ int runViewer(const Image &target, const OptimizerConfig &cfg, const ViewerOptio
         {
             // Pass 1: accumulate optical density into the float attachment.
             density.beginPass(cmd, ctx.extent());
-            renderer.draw(cmd, ctx.frameIndex(), lines, norm, viewProj, ink,
+            renderer.draw(cmd, ctx.frameIndex(), display, norm, viewProj, ink,
                           LineRenderer::Mode::Density);
             density.endPass(cmd);
 
@@ -331,7 +358,7 @@ int runViewer(const Image &target, const OptimizerConfig &cfg, const ViewerOptio
         else
         {
             ctx.beginSwapchainPass(cmd);
-            renderer.draw(cmd, ctx.frameIndex(), lines, norm, viewProj, ink,
+            renderer.draw(cmd, ctx.frameIndex(), display, norm, viewProj, ink,
                           LineRenderer::Mode::AlphaBlend);
             ui.render(cmd);
             ctx.endSwapchainPass(cmd);

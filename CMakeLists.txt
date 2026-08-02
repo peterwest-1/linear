@@ -192,9 +192,11 @@ set(LINEAR_TEST_SOURCES
 )
 
 # The camera is pure glm arithmetic with no Vulkan in it, so it is testable -- but
-# only when the viewer is configured, since that is what brings glm in.
+# only when the viewer is configured, since that is what brings glm in. The motion
+# smoother needs neither glm nor Vulkan, only Line, and rides along on the same
+# include path.
 if(LINEAR_BUILD_VIEWER)
-  list(APPEND LINEAR_TEST_SOURCES tests/test_camera.cpp)
+  list(APPEND LINEAR_TEST_SOURCES tests/test_camera.cpp tests/test_motion.cpp)
 endif()
 
 add_executable(linear_tests ${LINEAR_TEST_SOURCES})
