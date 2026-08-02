@@ -52,3 +52,6 @@ conan.lock
 conanbuildinfo.*
 conaninfo.txt
 graph_info.json
+
+result_lines.txt 
+result.png
