@@ -42,6 +42,13 @@ namespace
         // its whole premise is a run that starts at zero error. Fitting as given is
         // what makes that true.
         cfg.white = 1.0f;
+
+        // Same premise, second requirement. Placement normally reads the residual to
+        // decide where a stroke goes, which makes the initial cloud a function of the
+        // target -- and selfMatchedTarget builds its target FROM a cloud, so the two
+        // would chase each other and the run would not start at zero. At 1 the
+        // tournament is a plain uniform draw and the cloud depends on the seed alone.
+        cfg.hungerSamples = 1;
         return cfg;
     }
 

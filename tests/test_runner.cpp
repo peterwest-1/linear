@@ -350,3 +350,27 @@ TEST(Runner, PausingDoesNotBankTrials)
     EXPECT_LT(runner.stats().iters - settled, 250L) << "the pause was paid back as a burst";
     runner.requestStop();
 }
+
+// The viewer draws at the ink the STATS report, not the ink the config asked for, and
+// with a derived default the config's value is 0. Publishing a 0 here would put the
+// renderer's alpha at 1 - exp(0) = 0 and the window would show a blank sheet of paper
+// while the fit ran perfectly well behind it.
+TEST(Runner, DerivedInkReachesTheStats)
+{
+    OptimizerConfig cfg = smallConfig();
+    cfg.ink = 0.0f; // derive it, as the shipped default does
+
+    Runner runner(discTarget(), cfg, 5000);
+    runner.start();
+
+    std::vector<Line> lines;
+    RunStats stats;
+    for (int i = 0; i < 200 && stats.iters == 0; ++i)
+    {
+        runner.snapshot(lines, stats);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+
+    ASSERT_GT(stats.iters, 0) << "the worker never published anything";
+    EXPECT_GT(stats.ink, 0.0f) << "the derived ink never reached the renderer";
+}

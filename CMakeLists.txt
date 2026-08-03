@@ -181,6 +181,7 @@ set(LINEAR_TEST_SOURCES
   tests/test_image_io.cpp
   tests/test_raster.cpp
   tests/test_optimizer.cpp
+  tests/test_placement.cpp
   tests/test_equivalence.cpp
   tests/test_adaptive.cpp
   tests/test_cull.cpp

@@ -77,4 +77,45 @@ struct ViewProjection
         px = cx + vx;
         py = cy - vy;
     }
+
+    // The other direction: given a screen position and a depth along the view axis,
+    // where is that point in image space?
+    //
+    // project() throws away vz, so there is no inverse without saying what vz should
+    // be -- hence `depth` as an input rather than an output. Every screen position
+    // corresponds to a whole ray, and this picks the point on it at that depth.
+    //
+    // Inverting in VIEW space and rotating back, rather than solving project()'s
+    // equations for x and y, is what keeps it from blowing up: the forward map from
+    // (x, y) to the screen at a fixed z is singular at yaw 90 degrees, where x has
+    // stopped reaching the screen at all. The rotation is orthonormal at every angle.
+    void unproject(float px, float py, float depth, float &x, float &y, float &z) const
+    {
+        if (isFront())
+        {
+            x = px;
+            y = py;
+            z = depth;
+            return;
+        }
+
+        const float cyaw = std::cos(yaw), syaw = std::sin(yaw);
+        const float cpit = std::cos(pitch), spit = std::sin(pitch);
+
+        const float vx = px - cx;
+        const float vy = cy - py;
+        const float vz = depth;
+
+        // Rx(-pitch) then Ry(-yaw): the transpose of the forward pair, applied in the
+        // opposite order.
+        const float ay = cpit * vy + spit * vz;
+        const float az = -spit * vy + cpit * vz;
+
+        const float mx = cyaw * vx - syaw * az;
+        const float mz = syaw * vx + cyaw * az;
+
+        x = mx + cx;
+        y = cy - ay;
+        z = mz;
+    }
 };

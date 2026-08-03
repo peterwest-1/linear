@@ -14,13 +14,57 @@ struct OptimizerConfig
     // the run finishes with however many are actually pulling their weight. See
     // Line::active.
     int lines = 4000;
-    float ink = 0.10f;      // optical density deposited per stroke
     uint64_t seed = 12345;
-    // Mutation step size, in pixels. 16 is not arbitrary: sweeping it at 1M trials on
-    // a 256x256 target gives 12.4% / 8.5% / 5.6% / 4.4% / 6.9% / 12.2% / 17.9% of the
-    // starting RMSE at sigma 2 / 4 / 8 / 16 / 32 / 64 / 128. Clearly unimodal, with
-    // the optimum around here.
-    float sigma = 16.0f;
+
+    // Optical density per stroke. 0 means "work it out from the target" -- see
+    // Optimizer::balancedInk, which is what the default actually is.
+    //
+    // It has to depend on the target. Ink is the exchange rate between a stroke and
+    // the darkness it buys, and how much darkness a picture needs per stroke is a
+    // property of the picture: at a fixed 0.10 a line drawing wants ten overlapping
+    // strokes to reach black and never gets there, while a small sparse target is
+    // handed more ink than it has anywhere to put and goes muddy.
+    float ink = 0.0f;
+
+    // Mutation step size in pixels. 0 means "a hundredth of the shorter side", which
+    // is the default and the only setting that means the same thing on a 192px target
+    // as on a 1600px one.
+    //
+    // The old fixed 16 was measured against the old canvas-wide placement, where a step
+    // had to be big enough to drag an endpoint across the picture. Now that a stroke is
+    // placed roughly where it belongs, the step's job is refinement, and big steps just
+    // destroy work: at 1M trials on bear.png, RMSE 0.0444 / 0.0452 / 0.0501 / 0.0543 at
+    // sigma 4 / 6 / 16 / 32. The optimum tracks the image size, not the pixel grid --
+    // on the 1200px homer.png sigma 12 beats sigma 4 by a wide margin.
+    float sigma = 0.0f;
+
+    // The longest stroke the optimiser will ever PLACE, as a fraction of the shorter
+    // side. Not a cap: nudging an endpoint can still grow a segment without limit, and
+    // the ones spanning a real edge do exactly that. It only bounds where a segment
+    // starts life, at the initial scatter and at every teleport and revival.
+    //
+    // Endpoints drawn independently over the whole canvas -- what this replaced --
+    // average half the diagonal, so the initial population is a pile of chords and
+    // every teleport draws another one. A chord is nearly always wrong: it crosses
+    // regions that wanted nothing, and the error it adds there is spread thin enough
+    // that no single nudge can pay it back. They are the fans of hair the background
+    // never quite loses.
+    //
+    // 0 disables it and restores the old canvas-wide draw.
+    float strokeLen = 0.18f;
+
+    // How many candidate pixels a placement looks at before choosing, keeping the one
+    // the render is currently too LIGHT for.
+    //
+    // A teleport is 6% of trials and the only way a segment relocates across the
+    // picture, so where those land decides how fast anything converges. Uniform, they
+    // land on finished work, get rejected, and the trial is gone. Sampled against the
+    // residual they land where ink is still owed.
+    //
+    // A tournament rather than a proper CDF over the residual: the exact thing needs a
+    // prefix sum rebuilt every trial, and picks between k random pixels get most of the
+    // benefit for a handful of exp() calls. 1 is a plain uniform draw.
+    int hungerSamples = 12;
 
     // Paper white. Target values at or above this are fitted as 1.0.
     //
@@ -93,6 +137,16 @@ public:
     float sigma() const { return sigma_; }
     float inkPerStroke() const { return inkPerStroke_; }
 
+    // The line count that would have balanced this target, when the derived ink ran
+    // into its ceiling and the run is drawing with fewer segments than the picture
+    // needs. 0 when the ink was given explicitly, or when it balanced on its own.
+    //
+    // Worth surfacing because the symptom is not obvious from the output: an
+    // under-provisioned run does not look broken, it looks like a sketch of the right
+    // picture that never fills in, and the flag to reach for is --lines rather than
+    // more trials.
+    int balancedLineCount() const { return balancedLines_; }
+
     // Live controls, for a driver with a UI attached. Each is a no-op when handed the
     // value it already holds, so a slider that has not moved costs nothing.
     void setSigma(float sigma);
@@ -147,6 +201,36 @@ public:
 private:
     void randomEndpoints(Line &line);
 
+    // Places a segment somewhere it might do some good: a short stroke, at a random
+    // angle, anchored on a pixel the render is currently too light for. Used for the
+    // initial scatter, for teleports and for bringing a retired segment back.
+    //
+    // Sets all six coordinates. z is only meaningful once the fit is off the front, so
+    // the caller says whether it wants one -- see the note on propose().
+    void seedLine(Line &line, bool withZ);
+
+    // Index of the pixel to hang the next stroke on. Draws cfg.hungerSamples pixels at
+    // random and keeps the one with the largest shortfall, i.e. the one where the
+    // render is lightest against its target. Ties and surpluses lose.
+    size_t hungriestPixel();
+    float shortfall(size_t i) const;
+
+    // The ink per stroke at which the segments can just about supply the darkness the
+    // target asks for. Called when the config leaves ink at 0.
+    //
+    // Both sides are in the same unit -- optical density summed over pixels. The target
+    // demands -ln(value) at every pixel, since that is the density Beer-Lambert needs
+    // to shade a pixel that dark. The population supplies lines x mean-stroke-length x
+    // ink. Divide, and the two balance.
+    //
+    // Under-ink and the darks stay grey however long it runs; over-ink and every stroke
+    // is a black slash that overshoots, so the fit spends its trials cancelling its own
+    // marks. Neither shows up as a large RMSE -- an under-inked picture is smoothly,
+    // uniformly wrong, which the metric rather likes -- which is why the default was
+    // wrong for so long: at 1M trials on bear.png ink 0.10 scores RMSE 0.070 and leaves
+    // the blacks at 35% grey, while the balanced 0.30 scores 0.050 and reaches 20%.
+    float balancedInk(int lineCount); // sets balancedLines_ when it hits the ceiling
+
     // Half-depth of the box the cloud is allowed to occupy, in pixels.
     //
     // Half the SHORTER side, not the longer one. Under an orbit a point's z becomes
@@ -192,6 +276,9 @@ private:
     int w_ = 0, h_ = 0;
     float inkPerStroke_ = 0.1f;
     float sigma_ = 8.0f;
+    float strokeLen_ = 0.0f; // in pixels here, not as a fraction
+    int hungerSamples_ = 1;
+    int balancedLines_ = 0;  // see balancedLineCount()
     bool adaptSigma_ = true;
 
     // Rolling window for the success rule.

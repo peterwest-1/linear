@@ -338,10 +338,21 @@ int runViewer(const Image &target, const OptimizerConfig &cfg, const ViewerOptio
 
         const glm::mat4 viewProj = camera.viewProj(ctx.aspect());
 
+        // From the optimiser's live value, not from the config. Two reasons, and the
+        // first one is fatal: cfg.ink is 0 whenever the run is letting the ink be
+        // derived, which is the default, and drawing at ink 0 is drawing nothing at
+        // all. The second is the older complaint -- the ink slider moved the fit but
+        // not the brightness on screen, because the picture was still being drawn at
+        // whatever the run started with.
+        //
+        // cfg.ink is the fallback for the first frame or two, before the worker has
+        // published a snapshot.
+        const float inkPerStroke = stats.ink > 0.0f ? stats.ink : cfg.ink;
+
         // Compensates for the image being magnified into the window -- without this
         // the picture comes out several times too light. See OrbitCamera::magnification.
         const float ink =
-            cfg.ink * camera.magnification(ctx.aspect(), (int)ctx.extent().height, norm.scale);
+            inkPerStroke * camera.magnification(ctx.aspect(), (int)ctx.extent().height, norm.scale);
 
         const float tint = settings.paperTint;
 

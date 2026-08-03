@@ -129,3 +129,64 @@ TEST(View, CentreComesFromTheImageSize)
     EXPECT_FLOAT_EQ(v.cx, 159.5f);
     EXPECT_FLOAT_EQ(v.cy, 99.5f);
 }
+
+// unproject is what lets a stroke be CHOSEN on screen -- against the residual, which
+// is a screen-space buffer -- and stored as the image-space segment the optimiser
+// actually mutates. Round-tripping is the whole contract: place a stroke at a pixel
+// and it has to project back onto that pixel, or the placement is aiming somewhere
+// other than where it was asked to.
+TEST(View, UnprojectRoundTripsThroughProject)
+{
+    const float angles[] = {0.0f, 0.4f, kPi * 0.5f, 2.1f, -1.3f};
+    const float depths[] = {-30.0f, 0.0f, 17.5f};
+
+    for (float yaw : angles)
+        for (float pitch : angles)
+        {
+            const ViewProjection v = view(yaw, pitch, 80, 48);
+            for (float px : {0.0f, 13.0f, 40.5f, 79.0f})
+                for (float py : {0.0f, 7.25f, 47.0f})
+                    for (float depth : depths)
+                    {
+                        float x = 0.0f, y = 0.0f, z = 0.0f;
+                        v.unproject(px, py, depth, x, y, z);
+
+                        float rx = 0.0f, ry = 0.0f;
+                        v.project(x, y, z, rx, ry);
+                        EXPECT_NEAR(rx, px, 1e-3f) << "yaw " << yaw << " pitch " << pitch;
+                        EXPECT_NEAR(ry, py, 1e-3f) << "yaw " << yaw << " pitch " << pitch;
+                    }
+        }
+}
+
+// A quarter turn is where solving project()'s equations for x would divide by zero:
+// at yaw 90 degrees x has stopped reaching the screen entirely and depth has taken
+// its place. Rotating in view space has no such singularity, and this is the case
+// that proves it.
+TEST(View, UnprojectSurvivesAQuarterTurn)
+{
+    const ViewProjection v = view(kPi * 0.5f, 0.0f, 64, 64);
+
+    float x = 0.0f, y = 0.0f, z = 0.0f;
+    v.unproject(v.cx + 10.0f, v.cy, 4.0f, x, y, z);
+    EXPECT_TRUE(std::isfinite(x) && std::isfinite(y) && std::isfinite(z));
+
+    float px = 0.0f, py = 0.0f;
+    v.project(x, y, z, px, py);
+    EXPECT_NEAR(px, v.cx + 10.0f, 1e-3f);
+    EXPECT_NEAR(py, v.cy, 1e-3f);
+}
+
+// Under the front view the depth passed in IS the z that comes back, untouched. The
+// optimiser leans on this: a teleport under the front view must not disturb z, and it
+// achieves that by handing the segment's existing z to unproject as the depth.
+TEST(View, FrontViewUnprojectIsTheIdentity)
+{
+    const ViewProjection v = view(0.0f, 0.0f);
+
+    float x = 0.0f, y = 0.0f, z = 0.0f;
+    v.unproject(12.5f, 31.0f, -9.75f, x, y, z);
+    EXPECT_FLOAT_EQ(x, 12.5f);
+    EXPECT_FLOAT_EQ(y, 31.0f);
+    EXPECT_FLOAT_EQ(z, -9.75f);
+}

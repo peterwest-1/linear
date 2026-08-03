@@ -206,7 +206,11 @@ void UiPanel::build(Runner &runner, const RunStats &stats, Settings &settings, f
     // Both are posted to the Runner rather than applied here: the Optimizer lives on
     // the worker thread. Ink costs a full re-render to change, which is why it is only
     // sent when the slider actually moved.
-    if (ImGui::SliderFloat("ink", &ink_, 0.01f, 0.40f, "%.3f"))
+    // Up to 2.0, and logarithmic with it: the derived default is around 0.3 on a
+    // photograph but near 1.4 on a line drawing, and a slider that cannot reach the
+    // value the run started at would drag the picture somewhere else the moment it was
+    // touched.
+    if (ImGui::SliderFloat("ink", &ink_, 0.01f, 2.0f, "%.3f", ImGuiSliderFlags_Logarithmic))
         runner.setInk(ink_);
     ImGui::SetItemTooltip("Optical density per stroke. Darker strokes, fewer needed.");
 

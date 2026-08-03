@@ -32,6 +32,39 @@ axis-aligned one of the same length. The optimiser never sees this as a bias, be
 only ever compares a rendered result against the target and has no notion of a segment's
 "correct" darkness — but it is worth knowing before treating `ink` as a physical unit.
 
+### How much ink a stroke should carry
+
+`--ink` is the exchange rate between a stroke and the darkness it buys, and the right
+rate is a property of the *target*, not a constant. Left at 0 — the default — it is
+derived, by balancing two quantities that are both in the same unit, density summed over
+pixels:
+
+```
+demand = sum over pixels of -ln(target)        // what Beer-Lambert needs to shade them
+supply = lines x mean-stroke-length x ink      // what the population can lay down
+ink    = demand / supply,  clamped to [0.02, 1.5]
+```
+
+The mean drawn stroke is 0.35 of the length placements are drawn from — measured on the
+converged populations (0.40 on `bear.png`, 0.31 on `homer.png`), not assumed from the
+seeding distribution, which the fit shortens more than it lengthens.
+
+Getting this wrong is invisible in the error, which is why it was wrong for so long.
+Under-inked, the darks stay grey however long it runs — and a smoothly, uniformly wrong
+picture is a thing RMSE rather likes. Over-inked, every stroke overshoots and the fit
+spends its trials cancelling its own marks. At 1M trials on `bear.png` the old fixed 0.10
+scores RMSE 0.070 and leaves the blacks at 35% grey; the derived 0.36 scores 0.044 and
+reaches 17%. On the 1200×1200 `homer.png`, where the balance asks for 1.39, the gap is
+0.177 against 0.039 — four and a half times.
+
+Above the ceiling the answer is not more ink. `einstein.png` at 4000 lines asks for 6.7,
+and capping it at 1.0, 2.0 or 6.7 lands within 2% of the same RMSE: the line count is
+what is wrong, and the run says so rather than drawing black slashes.
+
+```
+note: 4000 segments cannot supply this target's darkness; it balances at about 17964 (--lines)
+```
+
 ## The optimiser
 
 A **(1+1) evolution strategy**: a population of one, no crossover. Crossover is omitted
@@ -57,7 +90,7 @@ rather than a different draw. That is the basis of the equivalence tests.
 | | | |
 |---|---|---|
 | retire | 4% | Take the segment out of the picture, leaving it as a spare. Endpoints untouched. |
-| teleport | 6% | Both endpoints re-rolled uniformly over the canvas. |
+| teleport | 6% | Re-place the segment somewhere else — see [placement](#where-a-stroke-goes). |
 | nudge | 49% | Move **one** endpoint by `N(0, sigma)` — the only operator that rotates or rescales. |
 | translate | ~41% | Move both endpoints by the same offset, preserving length and angle. |
 
@@ -68,6 +101,39 @@ recycled somewhere it can still help.
 A retired segment has no position worth nudging, so its only available move is to come
 back somewhere useful — which is what makes the retired set a pool of spares rather than
 a graveyard.
+
+### Where a stroke goes
+
+Placement is one routine, used three times: for the initial scatter, for a teleport, and
+for bringing a retired segment back. It answers two questions.
+
+**How long?** Uniform in `[0, --stroke × shorter-side]`, centred on the anchor, at a
+uniform angle. The old code drew both endpoints independently over the whole canvas,
+which averages *half the diagonal* — and a chord that long is nearly always wrong. It
+crosses regions that wanted nothing, and the error it adds there is spread thin enough
+that no single nudge can pay it back, so it survives as one more strand of the hair that
+fans across the background. The bound is on placement only: nudging an endpoint can
+still grow a segment without limit, and the ones spanning a real edge do exactly that.
+
+**Where?** On a pixel the render is currently too *light* for. `--hunger N` draws N
+pixels at random and keeps the one with the largest shortfall — a tournament rather than
+a proper CDF over the residual, because the exact thing needs a prefix sum rebuilt every
+trial and picks-between-twelve gets most of the benefit for twelve `exp()` calls. At
+`--hunger 1` it degenerates to a uniform draw.
+
+The initial scatter deposits each stroke as it is chosen, so every placement is judged
+against a residual that already contains the ones before it. Choosing all of them
+against the same empty canvas would pile the lot into whichever few pixels are darkest.
+
+Both together, at 1M trials on `bear.png`: RMSE 0.070 → 0.062, and the background haze
+drops by half. They also make the run **4.5× faster** — 363k trials/s against 80k on the
+same machine — because a trial's cost is proportional to the length of the two segments
+it rasterises, and these segments are short.
+
+Placement happens in *screen* space — the residual it reads is a screen-space buffer —
+and is carried back into image space through `ViewProjection::unproject`. The projection
+is orthographic, so whatever depth each endpoint is handed, the segment still projects
+onto exactly the stroke that was chosen.
 
 ### The acceptance rule, and why it matters more than it looks
 
@@ -254,18 +320,27 @@ a step size that works.
 It is kept because being able to reproduce that result is worth more than deleting the
 code.
 
-**Fixed sigma 16** is where it is because of a sweep, not taste. At 1M trials on a
+**Fixed sigma 16** was where it was because of a sweep, not taste. At 1M trials on a
 256×256 target, final RMSE as a percentage of start:
 
 | sigma | 2 | 4 | 8 | 16 | 32 | 64 | 128 |
 |---|---|---|---|---|---|---|---|
 | % of start | 12.4 | 8.5 | 5.6 | **4.4** | 6.9 | 12.2 | 17.9 |
 
-Clearly unimodal, with the optimum around 16.
+That sweep is still correct and no longer applies. It was measured when a placement
+could land anywhere on the canvas, so the step had to be big enough to drag an endpoint
+across the picture to somewhere useful. Now that a stroke starts roughly where it
+belongs, the step's job is refinement, and 16 mostly destroys work — at 1M trials on
+`bear.png`, RMSE 0.0439 / 0.0452 / 0.0501 / 0.0543 at sigma 4 / 6 / 16 / 32.
+
+The optimum tracks the size of the *picture*, not the pixel grid: on the 1200px
+`homer.png` sigma 12 beats sigma 4 by a wide margin, and on the 387px `bear.png` it is
+the other way round. Hence the default of a hundredth of the shorter side, and the
+lesson that a constant in pixels was never going to be right for both.
 
 ## Tests
 
-118 of them, and the ones that matter are not the happy paths:
+132 of them, and the ones that matter are not the happy paths:
 
 - **Equivalence** — the incremental and naive evaluators must produce identical
   accept/reject sequences from the same seed, at the front view and at an angle. This is
@@ -274,6 +349,11 @@ Clearly unimodal, with the optimum around 16.
   fit cannot see them. Both use a *non-square* target on purpose: on a square one, half
   the shorter side and half the longer side are the same number, which is precisely how
   the off-canvas bug got in.
+- **Placement and ink** — that strokes land where the ink is owed, that the length
+  bound holds at placement but does not cap growth, and that the derived ink halves when
+  the segments double. None of this is visible in the error: a badly placed, wrongly
+  inked run does not fail, it converges to a worse picture and reports a plausible RMSE
+  while doing it, which is how the old defaults survived as long as they did.
 - **Camera** — the projection chain has two y-flips in it (image rows grow downward,
   Vulkan clip space has +Y down). Getting either wrong gives a mirrored picture that
   looks entirely plausible.

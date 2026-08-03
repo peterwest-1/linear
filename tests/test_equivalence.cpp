@@ -169,6 +169,12 @@ TEST(Equivalence, OverlappingUnionIsSmallerThanTheSumOfItsParts)
     cfg.lines = 1;
     cfg.sigma = 0.05f; // candidate lands essentially on top of the original
 
+    // The point of this test is a line long enough for "half its footprint" to be a
+    // meaningful quantity. The shipped placement deliberately makes short strokes --
+    // at 0.18 of a 40px target the one line is usually under the 40-pixel bar below
+    // and every trial gets skipped -- so this one asks for canvas-wide draws instead.
+    cfg.strokeLen = 0.0f;
+
     Optimizer opt(mixedTarget(), cfg);
 
     int checked = 0;

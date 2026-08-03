@@ -2,11 +2,12 @@
 
 Draws a picture out of straight lines.
 
-Give it an image and it scatters a few thousand line segments across a canvas, then
-spends a million trials moving them one at a time, keeping every change that makes the
-result look more like the target and undoing every change that does not. There is no
-edge detection and no tracing step — the picture is whatever falls out of a very long
-argument between the segments about where the ink should go.
+Give it an image and it scatters a few thousand short line segments over it — aimed at
+wherever the picture is still too pale, which is the only hint they get — then spends a
+million trials moving them one at a time, keeping every change that makes the result look
+more like the target and undoing every change that does not. There is no edge detection
+and no tracing step — the picture is whatever falls out of a very long argument between
+the segments about where the ink should go.
 
 The segments are not flat. Each one has a depth as well as a position, so the cloud can
 be turned; let go of an orbit drag and the optimiser re-aims at that angle and the
@@ -14,8 +15,8 @@ picture reassembles itself to resolve from where you are now standing.
 
 <img src="assets/example.png" width="380" alt="a bear drawn in line segments">
 
-*`assets/bear.png` at the defaults, 3M trials — 3,859 of the 4,000 segments still
-earning their ink, final RMSE 18.8% of the starting scatter. Reproduce it with
+*`assets/bear.png` at the defaults, 3M trials — 3,999 of the 4,000 segments still
+earning their ink, final RMSE 20.3% of the starting scatter. Reproduce it with
 `./build/linear assets/bear.png --iters 3000000`.*
 
 ## Build
@@ -25,7 +26,7 @@ the viewer is dropped and everything else still builds.
 
 ```sh
 make build     # release into build/
-make test      # 118 tests
+make test      # 132 tests
 make clean
 ```
 
@@ -41,7 +42,7 @@ BUILD=build-debug CONFIG=Debug make build     # both are overridable
 ```sh
 ./build/linear assets/t3_sphere.png                 # headless, writes result.png
 ./build/linear assets/homer.png --view              # watch it, and orbit it
-./build/linear assets/einstein.png --lines 8000 --ink 0.06 --iters 4000000
+./build/linear assets/einstein.png --lines 18000 --iters 4000000    # dense photo, more segments
 ```
 
 Headless runs write `<prefix>.png`, `<prefix>_lines.txt`, and a `<prefix>_progress.png`
@@ -56,8 +57,10 @@ path, **space** pause, **S** save, **esc** quit. Everything else is on the panel
 |---|---|---|
 | `--lines N` | 4000 | Upper bound, not a target — segments that cannot earn their ink retire. |
 | `--iters N` | 1000000 | Trials, not passes. One trial moves one segment. |
-| `--ink F` | 0.10 | Optical density per stroke. Darker strokes, fewer needed. |
-| `--sigma F` | 16 | Mutation step in pixels. Measured optimum; see the algorithm notes. |
+| `--ink F` | derived | Optical density per stroke, balanced against the target's darkness and the line count. |
+| `--sigma F` | derived | Mutation step in pixels; a hundredth of the shorter side. |
+| `--stroke F` | 0.18 | How long a stroke is when it is *placed*, as a fraction of the shorter side. Not a cap. |
+| `--hunger N` | 12 | Pixels weighed when placing a stroke, keeping the one still owed the most ink. 1 places them at random. |
 | `--white F` | 0.95 | Fit anything this pale as paper, so strokes across it become surplus. |
 | `--seed N` | 12345 | |
 | `--out PREFIX` | `result` | |
@@ -94,6 +97,17 @@ The source is commented on the same principle: the comments explain why a thing 
 way it is, and cite the numbers where there are numbers.
 
 ## Things worth knowing
+
+**The line count is the resolution knob, and everything else follows from it.** `--ink`
+is derived from the target's darkness divided across the segments available, so raising
+`--lines` automatically thins the ink rather than needing a second flag moved to match.
+4000 suits a flat-shaded subject on paper; `t3_sphere.png` wants about 12,000 for its
+continuous tone (RMSE 0.072 → 0.039), and a dense photograph like `einstein.png` wants
+tens of thousands. When the picture asks for more darkness than the segments can carry,
+the run says so on its second line and names the count that would balance it.
+
+**Compare runs by absolute RMSE, not by "% of start."** More lines raises the starting
+error too, so the ratio flatters higher line counts.
 
 **A segment the error cannot see is immortal.** Acceptance is "the error must not rise",
 and ties count as acceptance, so a segment that deposits nothing measurable can move

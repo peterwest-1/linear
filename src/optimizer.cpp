@@ -56,6 +56,34 @@ namespace
     // until every proposal is a sub-pixel nudge that changes nothing, and the
     // optimiser stalls permanently with no way back out.
     constexpr float kSigmaMin = 0.3f;
+
+    // Default mutation step, as a fraction of the shorter side. See OptimizerConfig.
+    constexpr float kSigmaFraction = 0.01f;
+
+    // How black "black" is allowed to count as when sizing the ink. -ln(0) is
+    // infinite, so a target with one pure black pixel in it would ask for infinite
+    // density; 0.02 caps a single pixel's demand at 3.9, which is already darker than
+    // anything the rasteriser reaches in practice.
+    constexpr float kBlackFloor = 0.02f;
+
+    // Bounds on the derived ink. The low end is a picture with almost nothing in it,
+    // where the arithmetic would otherwise hand out strokes too faint to see.
+    //
+    // The high end is where the balance stops meaning anything: at 1.5 a single stroke
+    // is already 78% of the way to black, and a target asking for more is not asking
+    // for darker strokes, it is telling you it has nowhere near enough segments to be
+    // drawn at all. einstein.png at 4000 lines asks for 6.7, and capping it at 1.0, 2.0
+    // or 6.7 all land within 2% of each other on RMSE -- the line count is what is
+    // wrong, so main says so rather than pushing the ink further.
+    constexpr float kInkMin = 0.02f;
+    constexpr float kInkMax = 1.5f;
+
+    // Mean drawn stroke length as a fraction of the length placements are drawn from.
+    // Not the 0.5 the seeding distribution implies: the fit shortens more segments than
+    // it lengthens, and the converged populations measure 0.40 on bear.png and 0.31 on
+    // homer.png. Using the seeding mean instead over-states the supply and under-inks
+    // every picture -- on homer.png at 1M trials that is RMSE 0.048 against 0.039.
+    constexpr float kMeanStrokeFraction = 0.35f;
 }
 
 Optimizer::Optimizer(const Image &target, const OptimizerConfig &cfg)
@@ -63,6 +91,10 @@ Optimizer::Optimizer(const Image &target, const OptimizerConfig &cfg)
       h_(target.h),
       inkPerStroke_(cfg.ink),
       sigma_(cfg.sigma),
+      // Against the SHORTER side, like zLimit: the fraction has to mean the same
+      // proportion of the picture whichever way round the picture is.
+      strokeLen_(cfg.strokeLen * (float)(target.w < target.h ? target.w : target.h)),
+      hungerSamples_(cfg.hungerSamples < 1 ? 1 : cfg.hungerSamples),
       adaptSigma_(cfg.adaptSigma),
       target_(target.px),
       ink_((size_t)target.w * (size_t)target.h, 0.0f),
@@ -79,14 +111,27 @@ Optimizer::Optimizer(const Image &target, const OptimizerConfig &cfg)
             if (v >= cfg.white)
                 v = 1.0f;
 
+    // Both defaults are derived from the target, and both have to be settled before the
+    // first stroke is placed: the seeding loop below deposits ink, and balancedInk
+    // reads a target that has already had its white point applied.
+    if (cfg.sigma <= 0.0f)
+        sigma_ = kSigmaFraction * (float)(w_ < h_ ? w_ : h_);
+    if (cfg.ink <= 0.0f)
+        inkPerStroke_ = balancedInk((int)lines_.size());
+
+    // Seeded one at a time, each deposited before the next is placed, so every stroke
+    // is chosen against a residual that already contains the ones before it. A batch of
+    // independent draws would all see the same empty canvas and pile into the same few
+    // dark pixels; laying them down as they are chosen makes the scatter spread itself.
+    //
+    // Costs exactly what renderAll() cost, since it deposits every line once and this
+    // replaces that call.
     for (Line &line : lines_)
     {
-        randomEndpoints(line);
-        line.z0 = randomZ();
-        line.z1 = randomZ();
+        seedLine(line, true);
+        depositLine(ink_, w_, h_, view_, line, inkPerStroke_);
     }
 
-    renderAll();
     error_ = computeFullError();
     startError_ = error_;
 }
@@ -99,6 +144,118 @@ void Optimizer::randomEndpoints(Line &line)
     line.y0 = y(rng_);
     line.x1 = x(rng_);
     line.y1 = y(rng_);
+}
+
+float Optimizer::balancedInk(int lineCount)
+{
+    double demand = 0.0;
+    for (float v : target_)
+        demand += -std::log((double)std::max(v, kBlackFloor));
+
+    // Zero-length strokes are possible (the length is drawn from zero), so the supply
+    // is the mean, not the maximum. strokeLen_ of 0 means placement is unbounded and
+    // the seeded strokes average about a third of the diagonal; that is the one case
+    // where this has to guess, and it guesses from the canvas instead.
+    const double meanStroke = strokeLen_ > 0.0f
+                                  ? (double)strokeLen_ * kMeanStrokeFraction
+                                  : 0.35 * std::sqrt((double)w_ * w_ + (double)h_ * h_);
+    const double supply = (double)std::max(lineCount, 1) * meanStroke;
+
+    const double ink = supply > 0.0 ? demand / supply : (double)kInkMax;
+
+    // Ratio, not difference: the balance is linear in the line count, so a target
+    // asking for twice the ceiling would balance with twice the segments. Rounded UP,
+    // because a count truncated down still asks for a shade more ink than the ceiling
+    // allows and would report a shortfall against itself.
+    if (ink > (double)kInkMax && meanStroke > 0.0)
+        balancedLines_ = (int)std::ceil(demand / ((double)kInkMax * meanStroke));
+
+    return (float)std::clamp(ink, (double)kInkMin, (double)kInkMax);
+}
+
+float Optimizer::shortfall(size_t i) const
+{
+    // Positive when the render is LIGHTER than the target wants -- the pixel is owed
+    // ink. Negative means it has already been overdrawn, and another stroke through it
+    // would only make things worse.
+    return (float)shade(ink_[i]) - target_[i];
+}
+
+size_t Optimizer::hungriestPixel()
+{
+    std::uniform_int_distribution<size_t> pix(0, ink_.size() - 1);
+
+    size_t best = pix(rng_);
+    if (hungerSamples_ <= 1)
+        return best; // plain uniform: no extra draws, no exp() calls
+
+    float bestShortfall = shortfall(best);
+    for (int i = 1; i < hungerSamples_; ++i)
+    {
+        const size_t candidate = pix(rng_);
+        const float s = shortfall(candidate);
+        if (s > bestShortfall)
+        {
+            bestShortfall = s;
+            best = candidate;
+        }
+    }
+    return best;
+}
+
+void Optimizer::seedLine(Line &line, bool withZ)
+{
+    if (strokeLen_ <= 0.0f)
+    {
+        // Length limiting off: the old canvas-wide draw, kept so --stroke 0 really is
+        // the previous behaviour and not an approximation of it.
+        randomEndpoints(line);
+        if (withZ)
+        {
+            line.z0 = randomZ();
+            line.z1 = randomZ();
+        }
+        line.active = true;
+        return;
+    }
+
+    const size_t anchor = hungriestPixel();
+    const float ax = (float)(anchor % (size_t)w_);
+    const float ay = (float)(anchor / (size_t)w_);
+
+    // Uniform angle, uniform length, centred on the anchor. Nothing here knows which
+    // way the target's edges run and it deliberately does not try to: a stroke that
+    // starts across an edge is turned onto it by ordinary endpoint nudges, and an
+    // orientation prior baked in here would be a second, worse edge detector competing
+    // with the one the fit already is.
+    std::uniform_real_distribution<float> angle(0.0f, 6.28318531f);
+    std::uniform_real_distribution<float> length(0.0f, strokeLen_);
+    const float theta = angle(rng_);
+    const float half = 0.5f * length(rng_);
+    const float dx = std::cos(theta) * half;
+    const float dy = std::sin(theta) * half;
+
+    // Placed in SCREEN space and carried back into image space, because the residual it
+    // was chosen against is a screen-space buffer. The projection is orthographic and
+    // linear, so whatever depth each endpoint is given, the segment still projects onto
+    // exactly the stroke chosen here.
+    //
+    // Under the front view unproject is the identity and `withZ` is false, so passing
+    // the existing z through returns it untouched -- which is what the front view
+    // requires (see propose).
+    const float d0 = withZ ? randomZ() : line.z0;
+    const float d1 = withZ ? randomZ() : line.z1;
+    view_.unproject(ax - dx, ay - dy, d0, line.x0, line.y0, line.z0);
+    view_.unproject(ax + dx, ay + dy, d1, line.x1, line.y1, line.z1);
+
+    // A depth drawn inside the box can still come back out of it once the rotation
+    // mixes it with screen x, and zLimit is load-bearing (see the note there). Clamping
+    // shifts where the stroke lands by a few pixels at steep angles; it is a proposal
+    // either way and is judged on what it does to the error.
+    const float limit = zLimit();
+    line.z0 = std::clamp(line.z0, -limit, limit);
+    line.z1 = std::clamp(line.z1, -limit, limit);
+    line.active = true;
 }
 
 float Optimizer::randomZ()
@@ -175,13 +332,7 @@ Mutation Optimizer::propose()
     // a pool of spares rather than a graveyard.
     if (!m.candidate.active)
     {
-        randomEndpoints(m.candidate);
-        if (zMatters)
-        {
-            m.candidate.z0 = randomZ();
-            m.candidate.z1 = randomZ();
-        }
-        m.candidate.active = true;
+        seedLine(m.candidate, zMatters);
         return m;
     }
 
@@ -194,14 +345,9 @@ Mutation Optimizer::propose()
     }
     else if (roll < kRetireP + kTeleportP)
     {
-        randomEndpoints(m.candidate);
-        // Held steady under the front view, where it costs a draw and buys nothing
-        // except a viewer that flickers in depth every time a line teleports.
-        if (zMatters)
-        {
-            m.candidate.z0 = randomZ();
-            m.candidate.z1 = randomZ();
-        }
+        // z is held steady under the front view, where re-rolling it costs a draw and
+        // buys nothing except a viewer that flickers in depth on every teleport.
+        seedLine(m.candidate, zMatters);
     }
     else
     {

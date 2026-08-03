@@ -41,8 +41,14 @@ namespace
                      "\n"
                      "  --lines N     segment count      (default 4000)\n"
                      "  --iters N     trial count        (default 1000000)\n"
-                     "  --ink F       density per stroke (default 0.10)\n"
-                     "  --sigma F     mutation step size    (default 16)\n"
+                     "  --ink F       density per stroke (default: derived from the\n"
+                     "                target and the line count)\n"
+                     "  --sigma F     mutation step, pixels (default: 1%% of the\n"
+                     "                shorter side)\n"
+                     "  --stroke F    placed stroke length, fraction of the shorter\n"
+                     "                side (default 0.18; 0 = draw across the canvas)\n"
+                     "  --hunger N    pixels weighed when placing a stroke (default 12,\n"
+                     "                1 = place them uniformly at random)\n"
                      "  --white F     fit values >= F as paper white (default 0.95; 1 = off)\n"
                      "  --adapt       adapt sigma by the 1/5th rule (converges worse)\n"
                      "  --seed N      RNG seed           (default 12345)\n"
@@ -129,6 +135,10 @@ namespace
                 opt.gpu = std::atoi(v);
             else if (std::strcmp(a, "--sigma") == 0)
                 opt.cfg.sigma = (float)std::atof(v);
+            else if (std::strcmp(a, "--stroke") == 0)
+                opt.cfg.strokeLen = (float)std::atof(v);
+            else if (std::strcmp(a, "--hunger") == 0)
+                opt.cfg.hungerSamples = std::atoi(v);
             else if (std::strcmp(a, "--white") == 0)
                 opt.cfg.white = (float)std::atof(v);
             else if (std::strcmp(a, "--speed") == 0)
@@ -151,9 +161,12 @@ namespace
             std::fprintf(stderr, "no target image given\n");
             return false;
         }
-        if (opt.cfg.lines < 1 || opt.iters < 0 || opt.cfg.ink <= 0.0f)
+        // ink and sigma take 0 as "derive it from the target", so only a negative
+        // value is wrong.
+        if (opt.cfg.lines < 1 || opt.iters < 0 || opt.cfg.ink < 0.0f || opt.cfg.sigma < 0.0f)
         {
-            std::fprintf(stderr, "--lines and --ink must be positive, --iters non-negative\n");
+            std::fprintf(stderr, "--lines must be positive, --iters, --ink and --sigma "
+                                 "non-negative\n");
             return false;
         }
         return true;
@@ -185,9 +198,9 @@ int main(int argc, char **argv)
     }
 #endif
 
-    std::printf("%s %dx%d | %d lines | ink %.3f | seed %llu | %s evaluator\n",
-                opt.targetPath, target.w, target.h, opt.cfg.lines, (double)opt.cfg.ink,
-                (unsigned long long)opt.cfg.seed, opt.reference ? "reference" : "incremental");
+    std::printf("%s %dx%d | %d lines | seed %llu | %s evaluator\n", opt.targetPath, target.w,
+                target.h, opt.cfg.lines, (unsigned long long)opt.cfg.seed,
+                opt.reference ? "reference" : "incremental");
 
     // Both paths converge on these, so the result is saved by one piece of code
     // regardless of how it was produced.
@@ -229,7 +242,18 @@ int main(int argc, char **argv)
     {
         Optimizer opt_(target, opt.cfg);
         startRmse = opt_.rmse();
-        std::printf("start RMSE %.5f\n", startRmse);
+
+        // Printed from the optimiser, not from the config: both may have been left at
+        // 0 for it to derive, and a run is not reproducible from a log that does not
+        // say what they came out as.
+        std::printf("ink %.3f%s | sigma %.2f%s | start RMSE %.5f\n", (double)opt_.inkPerStroke(),
+                    opt.cfg.ink > 0.0f ? "" : " (derived)", (double)opt_.sigma(),
+                    opt.cfg.sigma > 0.0f ? "" : " (derived)", startRmse);
+
+        if (opt_.balancedLineCount() > 0)
+            std::printf("note: %d segments cannot supply this target's darkness; it "
+                        "balances at about %d (--lines)\n",
+                        opt.cfg.lines, opt_.balancedLineCount());
 
         using clock = std::chrono::steady_clock;
         const auto begin = clock::now();
