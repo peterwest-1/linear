@@ -374,3 +374,99 @@ TEST(Runner, DerivedInkReachesTheStats)
     ASSERT_GT(stats.iters, 0) << "the worker never published anything";
     EXPECT_GT(stats.ink, 0.0f) << "the derived ink never reached the renderer";
 }
+
+// ---------------------------------------------------------------------------
+// Reset
+//
+// Posted like the other live controls, so the interesting part is not that the
+// Optimizer restarts -- test_optimizer covers that -- but that the Runner's own
+// bookkeeping restarts with it: the counters, the trial budget, and the published
+// stats a panel is reading.
+// ---------------------------------------------------------------------------
+
+namespace
+{
+    // Polls until the predicate holds or the patience runs out. Every one of these
+    // has to cross to the worker thread and back, and a loaded CI box is slow.
+    template <typename Fn>
+    RunStats waitForStats(Runner &runner, Fn ready, int attempts = 1000)
+    {
+        RunStats stats = runner.stats();
+        for (int i = 0; i < attempts && !ready(stats); ++i)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            stats = runner.stats();
+        }
+        return stats;
+    }
+}
+
+TEST(Runner, ResetTakesTheRunBackToTheStart)
+{
+    Runner runner(discTarget(), smallConfig(), 100000000L);
+    runner.start();
+
+    const RunStats working =
+        waitForStats(runner, [](const RunStats &s) { return s.iters > 2000; });
+    ASSERT_GT(working.iters, 2000) << "the worker never got going";
+    ASSERT_LT(working.rmse, working.startRmse) << "nothing was achieved to throw away";
+
+    // Paused first, so the restarted run cannot immediately optimise the evidence
+    // away before the assertions below get to look at it.
+    runner.setPaused(true);
+    runner.reset();
+
+    const RunStats after = waitForStats(runner, [](const RunStats &s) { return s.iters == 0; });
+    EXPECT_EQ(after.iters, 0);
+    EXPECT_EQ(after.accepted, 0);
+    EXPECT_GT(after.rmse, working.rmse) << "reset kept the fitted picture";
+    EXPECT_DOUBLE_EQ(after.rmse, after.startRmse) << "the baseline was not rebaselined";
+    EXPECT_FALSE(after.finished);
+
+    runner.requestStop();
+}
+
+// A reset is most useful on a run that has already ended -- watching it converge is
+// what prompts wanting to see it again -- so it has to hand the trials back as well
+// as the picture.
+TEST(Runner, ResetRefillsTheBudgetOfAFinishedRun)
+{
+    Runner runner(discTarget(), smallConfig(), 20000);
+    runner.start();
+
+    const RunStats done = waitForStats(runner, [](const RunStats &s) { return s.finished; });
+    ASSERT_TRUE(done.finished) << "worker never finished 20000 trials";
+
+    runner.reset();
+
+    const RunStats again =
+        waitForStats(runner, [](const RunStats &s) { return s.finished && s.iters == 20000; });
+    EXPECT_TRUE(again.finished);
+    EXPECT_EQ(again.iters, 20000) << "the restarted run did not get its trials back";
+    EXPECT_LT(again.rmse, again.startRmse) << "the second pass made no progress";
+
+    runner.requestStop();
+}
+
+// The settings ride through: a reset restarts the drawing, not the session.
+TEST(Runner, ResetKeepsTheLiveSettings)
+{
+    Runner runner(discTarget(), smallConfig(), 100000000L);
+    runner.setSpeed(4000);
+    runner.setInk(0.25f);
+    runner.start();
+
+    const RunStats before =
+        waitForStats(runner, [](const RunStats &s) { return s.ink == 0.25f && s.iters > 0; });
+    ASSERT_FLOAT_EQ(before.ink, 0.25f) << "the ink change never reached the worker";
+
+    runner.setPaused(true);
+    runner.reset();
+
+    const RunStats after = waitForStats(runner, [](const RunStats &s) { return s.iters == 0; });
+    EXPECT_FLOAT_EQ(after.ink, 0.25f);
+    EXPECT_FLOAT_EQ(after.sigma, before.sigma);
+    EXPECT_EQ(after.speed, 4000);
+
+    runner.requestStop();
+}

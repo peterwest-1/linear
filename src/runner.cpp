@@ -88,6 +88,13 @@ void Runner::setView(float yaw, float pitch)
     controlsPending_.store(true, std::memory_order_relaxed);
 }
 
+void Runner::reset()
+{
+    std::lock_guard<std::mutex> lock(controlM_);
+    pending_.reset = true;
+    controlsPending_.store(true, std::memory_order_relaxed);
+}
+
 void Runner::setSpeed(long trialsPerSecond)
 {
     std::lock_guard<std::mutex> lock(controlM_);
@@ -122,14 +129,30 @@ void Runner::applyControls()
     if (p.speed)
         speed_ = p.speedValue;
 
-    // Applying a control can take a while -- setInk and setView both re-render the
-    // whole ink buffer -- and that time must not be owed back as trials.
-    resetPacing();
     // Only a real change earns more trials -- re-sending the angle the fit already
     // holds must not top the budget up, or a finished run could be kept alive
     // indefinitely by a UI that posts every frame.
     if (p.view && opt_.setView(p.yaw, p.pitch))
         grantRefitBudget();
+
+    // Last, so that anything else arriving in the same batch is already in force for
+    // the population it scatters -- and so the counters below are not immediately
+    // overwritten by the refit grant above.
+    if (p.reset)
+    {
+        opt_.reset();
+        // The whole budget again, counted from zero. Anything a refit added along the
+        // way goes with it: that budget was granted to resolve a picture that no
+        // longer exists.
+        iters_ = 0;
+        accepted_ = 0;
+        totalIters_ = budget_;
+    }
+
+    // Applying a control can take a while -- setInk, setView and reset all re-render
+    // the whole ink buffer -- and that time must not be owed back as trials. After
+    // them, not before, or the re-render is exactly what banks up.
+    resetPacing();
 }
 
 void Runner::publish(bool finished)

@@ -100,6 +100,7 @@ Optimizer::Optimizer(const Image &target, const OptimizerConfig &cfg)
       ink_((size_t)target.w * (size_t)target.h, 0.0f),
       lines_((size_t)(cfg.lines < 1 ? 1 : cfg.lines)),
       rng_((std::mt19937::result_type)cfg.seed),
+      seed_((std::mt19937::result_type)cfg.seed),
       view_(ViewProjection::forImage(target.w, target.h)),
       stamp_((size_t)target.w * (size_t)target.h, 0u)
 {
@@ -112,12 +113,21 @@ Optimizer::Optimizer(const Image &target, const OptimizerConfig &cfg)
                 v = 1.0f;
 
     // Both defaults are derived from the target, and both have to be settled before the
-    // first stroke is placed: the seeding loop below deposits ink, and balancedInk
+    // first stroke is placed: the scatter below deposits ink, and balancedInk
     // reads a target that has already had its white point applied.
     if (cfg.sigma <= 0.0f)
         sigma_ = kSigmaFraction * (float)(w_ < h_ ? w_ : h_);
     if (cfg.ink <= 0.0f)
         inkPerStroke_ = balancedInk((int)lines_.size());
+
+    scatter();
+}
+
+void Optimizer::scatter()
+{
+    // Every deposit in the buffer belongs to the population being thrown away. Already
+    // empty on the way through the constructor; not on the way through reset().
+    std::fill(ink_.begin(), ink_.end(), 0.0f);
 
     // Seeded one at a time, each deposited before the next is placed, so every stroke
     // is chosen against a residual that already contains the ones before it. A batch of
@@ -134,6 +144,21 @@ Optimizer::Optimizer(const Image &target, const OptimizerConfig &cfg)
 
     error_ = computeFullError();
     startError_ = error_;
+}
+
+void Optimizer::reset()
+{
+    // Rewound, not merely re-drawn: a reset from an untouched run retraces the same
+    // trials in the same order, which makes "change one slider and watch it again" an
+    // actual comparison rather than two different runs that also differ by the seed.
+    rng_.seed(seed_);
+
+    // The success rule's window is a measurement of the population just discarded, so
+    // carrying it across would let the old run's accept rate move the new one's sigma.
+    windowTrials_ = 0;
+    windowAccepts_ = 0;
+
+    scatter();
 }
 
 void Optimizer::randomEndpoints(Line &line)

@@ -49,7 +49,10 @@ Headless runs write `<prefix>.png`, `<prefix>_lines.txt`, and a `<prefix>_progre
 that is overwritten as it goes so you can watch a long run from an image viewer.
 
 In the window: **drag** to orbit, **scroll** to zoom, **F** front, **B** switch render
-path, **space** pause, **S** save, **esc** quit. Everything else is on the panel.
+path, **space** pause, **R** reset, **S** save, **esc** quit. Everything else is on the
+panel. **R** throws the drawing back to its opening scatter and refills the trial
+budget, keeping ink, sigma, speed and the fit angle — move a slider, press R, and watch
+the same run again under the new value.
 
 ### Options
 

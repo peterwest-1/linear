@@ -155,6 +155,19 @@ public:
     // scaling the stroke weight means re-rendering to stay consistent with lines_.
     void setInk(float ink);
 
+    // Throws the population away and scatters a fresh one, exactly as construction
+    // did: the drawing goes back to the cloud the run opened on and the error
+    // baseline goes with it, so "% of start" stays a fair reading afterwards.
+    //
+    // Re-seeds the RNG from the config's seed, so a reset is a REPLAY rather than
+    // another draw -- left alone from here the run retraces the one just abandoned,
+    // trial for trial.
+    //
+    // The settings are not part of "the drawing" and are left alone: ink, sigma and
+    // the fit angle all survive. That is the point of the button -- move a slider,
+    // reset, and watch the same run again under the new value.
+    void reset();
+
     // Re-aims the fit at a new orbit angle. The picture will now resolve when the
     // cloud is seen from (yaw, pitch) rather than from the front, and the segments
     // migrate over the following trials to make that true.
@@ -200,6 +213,11 @@ public:
 
 private:
     void randomEndpoints(Line &line);
+
+    // Fills the canvas with a fresh random population and rebaselines the error
+    // against it. Shared by construction and reset(), which differ only in whether
+    // the RNG is rewound first.
+    void scatter();
 
     // Places a segment somewhere it might do some good: a short stroke, at a random
     // angle, anchored on a pixel the render is currently too light for. Used for the
@@ -289,6 +307,7 @@ private:
     std::vector<float> ink_;
     std::vector<Line> lines_;
     std::mt19937 rng_;
+    std::mt19937::result_type seed_ = 0; // kept so reset() can rewind the draw
 
     // The angle the fit is aimed at. Front by default, so a headless run rasterises
     // exactly what it always has.

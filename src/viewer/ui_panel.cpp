@@ -178,7 +178,11 @@ void UiPanel::build(Runner &runner, const RunStats &stats, Settings &settings, f
     rateWindow_ += ImGui::GetIO().DeltaTime;
     if (rateWindow_ >= 0.5f)
     {
-        measuredRate_ = (float)(stats.iters - rateIters_) / rateWindow_;
+        // A reset takes the iteration counter back to zero, so the difference across
+        // the window that straddles it is negative. Report nothing rather than a
+        // nonsense rate; the next window measures the restarted run properly.
+        const long done = stats.iters - rateIters_;
+        measuredRate_ = done > 0 ? (float)done / rateWindow_ : 0.0f;
         rateIters_ = stats.iters;
         rateWindow_ = 0.0f;
     }
@@ -198,6 +202,17 @@ void UiPanel::build(Runner &runner, const RunStats &stats, Settings &settings, f
     ImGui::TextUnformatted(stats.finished  ? "finished"
                            : runner.paused() ? "paused"
                                              : "running");
+
+    // Same request the R key posts. Not confirmed and not undoable, which is the right
+    // trade for a knob whose whole job is "start that again": the run it discards is
+    // reproducible, since a reset rewinds the RNG as well as the picture.
+    ImGui::SameLine();
+    if (ImGui::Button("reset"))
+        runner.reset();
+    ImGui::SetItemTooltip("Scatter the segments back to the cloud the run opened on, "
+                          "with the trial budget refilled (R).\n"
+                          "Keeps ink, sigma, speed and the fit angle, so it is the way "
+                          "to watch the same run again under a different setting.");
 
     ImGui::Separator();
 
@@ -277,7 +292,7 @@ void UiPanel::build(Runner &runner, const RunStats &stats, Settings &settings, f
 
     ImGui::Separator();
     ImGui::TextDisabled("%s blending -- drag orbit, scroll zoom,\nF front, B blend, "
-                        "space pause, S save, esc quit",
+                        "space pause,\nR reset, S save, esc quit",
                         densityMode ? "density" : "alpha");
 
     ImGui::End();

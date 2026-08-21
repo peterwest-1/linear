@@ -173,3 +173,93 @@ TEST(Optimizer, MutationMixHitsAllThreeOperators)
     EXPECT_GT(oneEnd, trials / 4);
     EXPECT_GT(both, trials / 4);
 }
+
+// ---------------------------------------------------------------------------
+// Reset
+//
+// The viewer's R key and its "reset" button both land here. What makes it worth
+// testing rather than eyeballing is the claim it makes: not merely "scatter a fresh
+// cloud" but "put the run back where it began", which means the same population, the
+// same error baseline and the same sequence of trials afterwards.
+// ---------------------------------------------------------------------------
+
+namespace
+{
+    bool sameLine(const Line &a, const Line &b)
+    {
+        return a.x0 == b.x0 && a.y0 == b.y0 && a.x1 == b.x1 && a.y1 == b.y1 &&
+               a.z0 == b.z0 && a.z1 == b.z1 && a.active == b.active;
+    }
+
+    bool samePopulation(const std::vector<Line> &a, const std::vector<Line> &b)
+    {
+        if (a.size() != b.size())
+            return false;
+        for (size_t i = 0; i < a.size(); ++i)
+            if (!sameLine(a[i], b[i]))
+                return false;
+        return true;
+    }
+}
+
+TEST(Optimizer, ResetRestoresTheOpeningCloud)
+{
+    Optimizer opt(discTarget(), smallConfig());
+    const std::vector<Line> opening = opt.lines();
+    const double openingError = opt.error();
+
+    for (int i = 0; i < 3000; ++i)
+        opt.step();
+    ASSERT_LT(opt.error(), openingError) << "3000 trials made no progress to undo";
+
+    opt.reset();
+
+    EXPECT_TRUE(samePopulation(opt.lines(), opening))
+        << "reset scattered a different cloud than the one the run opened on";
+    EXPECT_DOUBLE_EQ(opt.error(), openingError);
+
+    // Rebaselined too. "% of start" is read straight off this, and leaving it at the
+    // old baseline would have the restarted run reporting progress it has not made.
+    EXPECT_EQ(opt.error(), opt.startError());
+}
+
+// Rewinding the RNG is the difference between a reset and just another random draw:
+// with nothing else touched, the trials after one retrace the trials before it.
+TEST(Optimizer, ResetReplaysTheSameRun)
+{
+    Optimizer opt(discTarget(), smallConfig());
+    for (int i = 0; i < 2000; ++i)
+        opt.step();
+    const double firstPass = opt.error();
+    const std::vector<Line> firstLines = opt.lines();
+
+    opt.reset();
+    for (int i = 0; i < 2000; ++i)
+        opt.step();
+
+    EXPECT_DOUBLE_EQ(opt.error(), firstPass);
+    EXPECT_TRUE(samePopulation(opt.lines(), firstLines)) << "the replay diverged";
+}
+
+// The settings are not part of the drawing. Resetting after moving a slider has to
+// scatter under the NEW value, or the one thing the button is for -- watching the same
+// run again at a different ink -- would not work.
+TEST(Optimizer, ResetKeepsTheLiveSettings)
+{
+    Optimizer opt(discTarget(), smallConfig());
+    opt.setInk(0.35f);
+    opt.setSigma(1.25f);
+    for (int i = 0; i < 500; ++i)
+        opt.step();
+
+    opt.reset();
+
+    EXPECT_FLOAT_EQ(opt.inkPerStroke(), 0.35f);
+    EXPECT_FLOAT_EQ(opt.sigma(), 1.25f);
+
+    // And the cloud was laid down at that ink rather than the one the run started
+    // with: the running error still agrees with a recompute over the whole buffer,
+    // which it would not if the deposits and the weight had come apart.
+    EXPECT_GT(opt.error(), 0.0);
+    EXPECT_NEAR(opt.error(), opt.computeFullError(), 1e-9);
+}

@@ -68,6 +68,15 @@ public:
     void setInk(float ink);
     void setView(float yaw, float pitch);
 
+    // Throws the drawing away and starts it over from the initial scatter, with the
+    // trial budget and the iteration counters back at the beginning. The settings
+    // ride through untouched -- ink, sigma, speed and the fit angle are all still
+    // whatever they were -- so this restarts the run, not the session.
+    //
+    // Applied last of the pending controls, so a slider moved in the same frame is
+    // already in force for the population this scatters.
+    void reset();
+
     // Caps the trial rate. 0 removes the cap.
     //
     // Not a performance knob -- a viewing one. Flat out, the interesting part of a
@@ -132,6 +141,7 @@ private:
         bool ink = false;
         bool view = false;
         bool speed = false;
+        bool reset = false;
         float sigmaValue = 0.0f;
         float inkValue = 0.0f;
         float yaw = 0.0f;

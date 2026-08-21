@@ -291,6 +291,14 @@ All the sharing lives in `Runner`, which owns the optimiser and runs it on a
 - **Controls are requests, not calls.** Moving a slider writes into a pending-controls
   struct and sets an atomic flag; the worker checks that flag once per trial and drains
   it on its own thread. The optimiser is only ever touched from one thread.
+- **Restarting is a control like any other.** The panel's reset button and the viewer's
+  `R` key post through the same channel, and the worker applies them last of the batch,
+  so a slider moved in the same frame is already in force for the population the reset
+  scatters. `Optimizer::reset()` rewinds the RNG to the configured seed as well as
+  re-scattering, which makes a reset a replay: left alone, the restarted run retraces
+  the one it discarded, trial for trial. The settings are deliberately not part of it —
+  ink, sigma, speed and the fit angle all survive, which is what makes "change one
+  value and watch the same run again" a real comparison.
 - **Snapshots are swapped, not shared.** The worker fills a staging buffer, swaps it with
   the published one under the lock, and the renderer swaps that into a buffer it owns.
   The lock is held for two pointer assignments.
@@ -340,7 +348,7 @@ lesson that a constant in pixels was never going to be right for both.
 
 ## Tests
 
-132 of them, and the ones that matter are not the happy paths:
+138 of them, and the ones that matter are not the happy paths:
 
 - **Equivalence** — the incremental and naive evaluators must produce identical
   accept/reject sequences from the same seed, at the front view and at an angle. This is

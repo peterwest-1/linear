@@ -156,6 +156,14 @@ namespace
             }
             break;
 
+        case GLFW_KEY_R:
+            // Back to the opening scatter. The camera is left exactly where it is --
+            // this resets the drawing, not the view of it, and snapping the eye back
+            // to the front would hide the very thing being restarted.
+            if (s->runner)
+                s->runner->reset();
+            break;
+
         case GLFW_KEY_B:
             // Expect the two to look the same -- measured, they differ by about one
             // grey level. That is the point of leaving the toggle in: the density
